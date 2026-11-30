@@ -9,6 +9,13 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::fmt;
 
+use tokio::runtime::Handle;
+use tonic::transport::Channel;
+pub mod rusty_net {
+    tonic::include_proto!("rusty_net");
+}
+
+#[derive(Debug)]
 pub enum NodeKind {
     //file data
     File { file_data: Vec<u8> },
@@ -18,6 +25,7 @@ pub enum NodeKind {
     Symlink { target_ino: String }
 }
 
+#[derive(Debug)]
 pub struct FileNode {
     pub attr: FileAttr,
     pub file_type: NodeKind,
@@ -25,6 +33,7 @@ pub struct FileNode {
     pub hash: Option<sha2::digest::Output<Sha256>>,
 }
 
+#[derive(Debug)]
 pub struct RustyCloud {
     pub f_node: Mutex<HashMap<fuser::INodeNo, FileNode>>,
     pub next_inode: Mutex<u64>,
@@ -34,7 +43,11 @@ pub struct RustyCloud {
 
     pub splits: Mutex<HashMap<sha2::digest::Output<Sha256>, FileGrouped>>,
     pub atomic_ino: Mutex<INodeNo>,
-    pub is_client: bool
+    pub is_client: bool,
+    //runtime and client for the net
+    pub rt_handle: Handle,
+    //pub grpc_client: rusty_net::fs_sync_client::FsSyncClient<Channel>
+
 }
 
 #[derive(Debug)]
@@ -61,6 +74,7 @@ impl fmt::Display for GroupType {
     }
 }
 
+#[derive(Debug)]
 pub struct FileGrouped {
     pub data_group: Vec<Vec<u8>>,
     //will be a vector where the index matches the group in data
