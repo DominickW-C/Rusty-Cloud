@@ -71,6 +71,7 @@ use crate::datatypes::{
 mod net;
 use crate::net::*;
 use tokio::runtime;
+use tokio::sync::broadcast;
 
 const TIMEOUT: time::Duration = time::Duration::new(2, 0);
 
@@ -118,6 +119,48 @@ impl RustyCloud {
             rt_handle
         }
     }
+
+    pub fn core_mkdir(&self, parent:INodeNo, name: &OsStr) -> Result<FileAttr, i32> {
+        let mut node_map = self.f_node.lock().unwrap();
+        let children = unwrap_parent_dir(&mut node_map, parent);
+        let str_name =  name.to_str().unwrap();
+        let str_ret = String::from(str_name);
+        let ino_num: u64 = new_inode_no(self); 
+        children.insert(str_ret.clone(), ino_num);
+
+        let new_directory_attr: fuser::FileAttr = FileAttr {
+            ino: INodeNo(ino_num),
+            size: 0,
+            blocks: 0,
+            atime: UNIX_EPOCH,
+            mtime: UNIX_EPOCH,
+            ctime: UNIX_EPOCH,
+            crtime:UNIX_EPOCH,
+            kind: FileType::Directory,
+            perm: 755,
+            nlink: 2,
+            uid: 0,
+            gid: 0,
+            rdev: 0,
+            blksize: 4096,
+            flags: 0
+        };        
+        //WARNING: might be inefficient but code is a lot better
+        let p_result = node_map.get(&parent).unwrap();
+
+        if self.is_client {
+            let req = rusty_net::MkdirReq { 
+                ino: new_directory_attr.ino.into(), 
+                name: str_ret.clone() 
+            };
+            let _request = tonic::Request::new(req);
+        }
+
+        let new_d_node: FileNode = new_file_node(&new_directory_attr, &p_result.path.clone(), &str_ret).unwrap();
+
+        node_map.insert(INodeNo(ino_num), new_d_node);
+        Ok(new_directory_attr)
+    }
 }
 
 impl fmt::Display for RustyCloud {
@@ -132,7 +175,7 @@ impl fmt::Display for RustyCloud {
         };
         let inode = root_file_node.attr.ino;
         let size = root_file_node.attr.size;
-        
+
         write!(f, "inode: {} \n size: {}\n", inode, size)
     }
 }
@@ -250,48 +293,8 @@ impl Filesystem for RustyCloud {
     }
 
     fn mkdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, _mode: u32, _umask: u32, reply: ReplyEntry) {
-
-        let mut node_map = self.f_node.lock().unwrap();
-        let children = unwrap_parent_dir(&mut node_map, parent);
-        //TODO: better var names
-        let str_name =  name.to_str().unwrap();
-        let str_ret = String::from(str_name);
-        let ino_num: u64 = new_inode_no(self); 
-        children.insert(str_ret.clone(), ino_num);
-
-        let new_directory_attr: fuser::FileAttr = FileAttr {
-            ino: INodeNo(ino_num),
-            size: 0,
-            blocks: 0,
-            atime: UNIX_EPOCH,
-            mtime: UNIX_EPOCH,
-            ctime: UNIX_EPOCH,
-            crtime:UNIX_EPOCH,
-            kind: FileType::Directory,
-            perm: 755,
-            nlink: 2,
-            uid: 0,
-            gid: 0,
-            rdev: 0,
-            blksize: 4096,
-            flags: 0
-        };        
-        //WARNING: might be inefficient but code is a lot better
-        let p_result = node_map.get(&parent).unwrap();
-
-        if self.is_client {
-            let req = rusty_net::MkdirReq { 
-                ino: new_directory_attr.ino.into(), 
-                name: str_ret.clone() 
-            };
-            let _request = tonic::Request::new(req);
-        }
-
-        let new_d_node: FileNode = new_file_node(&new_directory_attr, &p_result.path.clone(), &str_ret).unwrap();
-
-        node_map.insert(INodeNo(ino_num), new_d_node);
+        let new_directory_attr = self.core_mkdir(parent, name).unwrap();   
         reply.entry(&TIMEOUT, &new_directory_attr, Generation(0));
-
     }
 
     fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
@@ -646,19 +649,20 @@ impl Filesystem for RustyCloud {
 async fn main () -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
 
+    //TODO: if the directory does not exist, make it
+    //path where the file will be mounted
+    let mountpoint = Path::new("/home/domc/rusty_cloud/fs_test");
+    //sets default options
+    let mut options = Config::default();
+    //changes the mount_options to auto unmount
+    options.mount_options = vec![
+        MountOption::AutoUnmount
+    ];
+    //lets any user access the filesystem
+    options.acl = SessionACL::All;
+
     if args.len() == 1 {
         println!("starting for testing");
-        //TODO: if the directory does not exist, make it
-        //path where the file will be mounted
-        let mountpoint = Path::new("/home/domc/rusty_cloud/fs_test");
-        //sets default options
-        let mut options = Config::default();
-        //changes the mount_options to auto unmount
-        options.mount_options = vec![
-            MountOption::AutoUnmount
-        ];
-        //lets any user access the filesystem
-        options.acl = SessionACL::All;
 
         let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current());
         //mounts the filesystem
@@ -673,7 +677,16 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
     } else if args[2] == "host" {
         let addr = "127.0.0.1:9987".parse()?;
 
-        let net_service = RustyNetProtoService{  fs: rusty_cloud_fs };
+        let (tx, mut rx1) = broadcast::channel(32);
+
+        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current());
+        // a server does not need the FS mounted
+        //let mounted_fs = fuser::mount(rusty_cloud_fs, mountpoint, &options);
+
+        let net_service = RustyNetProtoService{ 
+            fs: rusty_cloud_fs,
+            tx
+        };
 
         Server::builder()
             .add_service(RustyNetProtoServer::new(net_service))
@@ -682,9 +695,9 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
 
         Ok(())
 
-
     } else {
-        println!("connecting to server");
+        
+        println!("connecting to server {} on port {}", args[2], args[3]);
         Ok(())
     }
 }

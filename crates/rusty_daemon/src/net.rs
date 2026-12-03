@@ -5,24 +5,45 @@ pub mod rusty_net {
 use rusty_net::*;
 
 use crate::RustyCloud;
+pub use tokio::sync::broadcast;
+use std::ffi::OsStr;
 
 pub use rusty_net::rusty_net_proto_server::{ RustyNetProto, RustyNetProtoServer };
-#[derive(Debug)]
-pub struct RustyNetProtoService {
-    pub fs: RustyCloud 
+
+fn convert_fuse_attr(fuse_file_attr: fuser::FileAttr) -> FileAttr {
+
+    let proto_file_attr = FileAttr {
+        ino: fuse_file_attr.ino.0,
+        perm: fuse_file_attr.perm as u64,
+        size: fuse_file_attr.size,
+        blocks: fuse_file_attr.blocks,
+        uid: fuse_file_attr.uid as u64,
+        gid:fuse_file_attr.gid as u64 
+    };
+
+    proto_file_attr
 }
 
+#[derive(Debug)]
+pub struct RustyNetProtoService {
+    pub fs: RustyCloud,
+    pub tx: broadcast::Sender<FsEvent>
+}
+
+#[tonic::async_trait]
 impl RustyNetProto for RustyNetProtoService {
 
-    async fn net_lookup(&self, request: tonic::Request<LookupReq>) 
+    async fn net_lookup(&self, _request: tonic::Request<LookupReq>) 
         -> Result<tonic::Response<LookupRes>, tonic::Status> {
-            println!("in server lookup");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server lookup");
+                   let inputs = request.get_ref();
+                   let respone = LookupRes {
+                   };
 
-            let respone = LookupRes {
-            };
-
-            Ok(tonic::Response::new(respone))
+                   Ok(tonic::Response::new(respone))
+                   */
     } 
 
     async fn net_getattr(&self, request: tonic::Request<GetattrReq>)
@@ -59,17 +80,28 @@ impl RustyNetProto for RustyNetProtoService {
 
             Ok(tonic::Response::new(response))
     }
-    async fn net_mkdir (&self, request: tonic::Request<MkdirReq>)
+
+    async fn net_mkdir(&self, request: tonic::Request<MkdirReq>)
         -> Result<tonic::Response<MkdirRes>, tonic::Status> {
             println!("in server mkdir");
             let inputs = request.get_ref();
 
-            let response = MkdirRes {
+            let fuse_file_attr = self.fs.core_mkdir(fuser::INodeNo(inputs.ino), OsStr::new(&inputs.name)).unwrap();
 
+            let proto_file_attr = convert_fuse_attr(fuse_file_attr);
+
+            let response = MkdirRes {
+                found: true,
+                attr: Some(proto_file_attr)
             };
+
+            self.tx.send(FsEvent{ 
+                action: Some(fs_event::Action::MkdirEv(inputs.clone())) 
+            });
 
             Ok(tonic::Response::new(response))
     }
+
     async fn net_rmdir(&self, request: tonic::Request<RmdirReq>)
         -> Result<tonic::Response<RmdirRes>, tonic::Status> {
             println!("in server rmdir");

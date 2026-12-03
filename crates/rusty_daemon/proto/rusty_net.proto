@@ -23,6 +23,26 @@ service RustyNetProto {
   rpc NetRelease(ReleaseReq) returns (ReleaseRes);
 }
 
+message FsEvent {
+  oneof action {
+    LookupReq lookupEv = 1;
+    GetattrReq getattrEv = 2;
+    SetattrReq setattrEv = 3;
+    CreateReq createEv = 4;
+    MkdirReq mkdirEv = 5;
+    RmdirReq rmdirEv = 6;
+    UnlinkReq unlinkEv = 7;
+    RenameReq renameEv = 8;
+    ReadReq readEv = 9;
+    ReaddirReq readdirEv = 10;
+    WriteReq writeEv = 11;
+    LinkReq linkEv = 12;
+    SymlinkReq symlinkEv = 13; 
+    ReadlinkReq readlinkEv = 14;
+    ReleaseReq releaseEv = 15;
+  }
+}
+
 message LookupReq {
   uint64 parent_ino = 1;
   string file_name = 2;
@@ -85,9 +105,6 @@ message MkdirRes {
   FileAttr attr = 2;
 }
 
-service FsRmdir {
-}
-
 message RmdirReq {
   uint64 ino = 1;
   string name = 2;
@@ -96,9 +113,6 @@ message RmdirReq {
 message RmdirRes {
   bool found = 1;
   FileAttr attr = 2;
-}
-
-service FsUnlink {
 }
 
 message UnlinkReq {
