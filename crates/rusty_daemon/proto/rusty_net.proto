@@ -21,6 +21,11 @@ service RustyNetProto {
   rpc NetSymlink(SymlinkReq) returns (SymlinkRes);
   rpc NetReadlink(ReadlinkReq) returns (ReadlinkRes);
   rpc NetRelease(ReleaseReq) returns (ReleaseRes);
+  rpc Subscribe(SubscribeReq) returns (stream FsEvent);
+}
+
+message SubscribeReq {
+  uint64 clientId = 1;
 }
 
 message FsEvent {

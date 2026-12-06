@@ -7,21 +7,84 @@ use rusty_net::*;
 use crate::RustyCloud;
 pub use tokio::sync::broadcast;
 use std::ffi::OsStr;
+use std::pin::Pin;
 
-pub use rusty_net::rusty_net_proto_server::{ RustyNetProto, RustyNetProtoServer };
+pub use rusty_net::rusty_net_proto_client::RustyNetProtoClient;
+pub use rusty_net::rusty_net_proto_server::{ 
+    RustyNetProto, 
+    RustyNetProtoServer,
+};
+
+pub use tokio_stream::{
+    wrappers::BroadcastStream,
+    Stream, 
+    StreamExt
+};
+
+pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
+
+    match event.action {
+        Some(fs_event::Action::LookupEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::GetattrEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::SetattrEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::CreateEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::MkdirEv(req)) => {
+            let _ = fs.core_mkdir(fuser::INodeNo(req.ino), OsStr::new(&req.name));
+        },
+        Some(fs_event::Action::RmdirEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::UnlinkEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::RenameEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::ReadEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::ReaddirEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::WriteEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::LinkEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::SymlinkEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::ReadlinkEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        Some(fs_event::Action::ReleaseEv(req)) => {
+            todo!("finish process_fs_event");
+        },
+        None => {
+            println!("ERROR ENCOUNTERED");
+        }
+    }
+
+}
 
 fn convert_fuse_attr(fuse_file_attr: fuser::FileAttr) -> FileAttr {
-
-    let proto_file_attr = FileAttr {
+    FileAttr {
         ino: fuse_file_attr.ino.0,
         perm: fuse_file_attr.perm as u64,
         size: fuse_file_attr.size,
         blocks: fuse_file_attr.blocks,
         uid: fuse_file_attr.uid as u64,
         gid:fuse_file_attr.gid as u64 
-    };
-
-    proto_file_attr
+    }
 }
 
 #[derive(Debug)]
@@ -32,6 +95,33 @@ pub struct RustyNetProtoService {
 
 #[tonic::async_trait]
 impl RustyNetProto for RustyNetProtoService {
+
+    /*
+     * The function is called when the client makes a subscribe request. the client is already
+     * connected to the server and can send messages back and forth, although this opens up a
+     * constant stream. it will subscribe, and then create the broadcast stream. the || represents
+     * an anonymous functions, a filer_map will iterate and translate the data stream it receives.
+     * Box and pin are to do heap allocation and force it to stay in a certain place in memory. Send
+     * is saying that ownership can be transferred across multiple threads safely (+ is like an "and"
+     * and not adding things together). the server creates (subscribes) an object which is what will
+     * communicate data over to a client. this is only for sending data to a client
+     */
+    type SubscribeStream = Pin<Box<dyn Stream<Item = Result<FsEvent, tonic::Status>> + Send>>;
+    async fn subscribe(&self, _request: tonic::Request<SubscribeReq>)
+        -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
+            
+        let rx = self.tx.subscribe();
+
+        let stream = BroadcastStream::new(rx).filter_map(|result| match result {
+            Ok(event) => Some(Ok(event)),
+            Err(_) => {
+                println!("error when subscribing");
+                None
+            }
+        });
+
+        Ok(tonic::Response::new(Box::pin(stream)))
+    }
 
     async fn net_lookup(&self, _request: tonic::Request<LookupReq>) 
         -> Result<tonic::Response<LookupRes>, tonic::Status> {
@@ -48,37 +138,46 @@ impl RustyNetProto for RustyNetProtoService {
 
     async fn net_getattr(&self, request: tonic::Request<GetattrReq>)
         -> Result<tonic::Response<GetattrRes>, tonic::Status> {
-            println!("in server getattr");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server getattr");
+                   let inputs = request.get_ref();
 
-            let response = GetattrRes {
+                   let response = GetattrRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
 
     async fn net_setattr(&self, request: tonic::Request<SetattrReq>)
         -> Result<tonic::Response<SetattrRes>, tonic::Status> {
-            println!("in server setattr");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server setattr");
+                   let inputs = request.get_ref();
 
-            let response = SetattrRes {
+                   let response = SetattrRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
     async fn net_create(&self, request: tonic::Request<CreateReq>)
         -> Result<tonic::Response<CreateRes>, tonic::Status> {
-            println!("in server create");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server create");
+                   let inputs = request.get_ref();
 
-            let response = CreateRes {
+                   let response = CreateRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
 
     async fn net_mkdir(&self, request: tonic::Request<MkdirReq>)
@@ -95,7 +194,7 @@ impl RustyNetProto for RustyNetProtoService {
                 attr: Some(proto_file_attr)
             };
 
-            self.tx.send(FsEvent{ 
+            let _ = self.tx.send(FsEvent{ 
                 action: Some(fs_event::Action::MkdirEv(inputs.clone())) 
             });
 
@@ -104,120 +203,150 @@ impl RustyNetProto for RustyNetProtoService {
 
     async fn net_rmdir(&self, request: tonic::Request<RmdirReq>)
         -> Result<tonic::Response<RmdirRes>, tonic::Status> {
-            println!("in server rmdir");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server rmdir");
+                   let inputs = request.get_ref();
 
-            let response = RmdirRes {
+                   let response = RmdirRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
 
     async fn net_unlink(&self, request: tonic::Request<UnlinkReq>)
         -> Result<tonic::Response<UnlinkRes>, tonic::Status> {
-            println!("in server unlink");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server unlink");
+                   let inputs = request.get_ref();
 
-            let response = UnlinkRes {
+                   let response = UnlinkRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
 
     async fn net_rename(&self, request: tonic::Request<RenameReq>)
         -> Result<tonic::Response<RenameRes>, tonic::Status> {
-            println!("in server rename");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server rename");
+                   let inputs = request.get_ref();
 
-            let response = RenameRes {
+                   let response = RenameRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
 
     async fn net_read(&self, request: tonic::Request<ReadReq>)
         -> Result<tonic::Response<ReadRes>, tonic::Status> {
-            println!("in server read");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server read");
+                   let inputs = request.get_ref();
 
-            let response = ReadRes {
+                   let response = ReadRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
     async fn net_readdir(&self, request: tonic::Request<ReaddirReq>)
         -> Result<tonic::Response<ReaddirRes>, tonic::Status> {
-            println!("in server readdir");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server readdir");
+                   let inputs = request.get_ref();
 
-            let response = ReaddirRes {
-            };
+                   let response = ReaddirRes {
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
 
     async fn net_write(&self, request: tonic::Request<WriteReq>)
         -> Result<tonic::Response<WriteRes>, tonic::Status> {
-            println!("in server write");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server write");
+                   let inputs = request.get_ref();
 
-            let response = WriteRes {
+                   let response = WriteRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
 
     }
 
     async fn net_link(&self, request: tonic::Request<LinkReq>)
         -> Result<tonic::Response<LinkRes>, tonic::Status> {
-            println!("in server link");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server link");
+                   let inputs = request.get_ref();
 
-            let response = LinkRes {
+                   let response = LinkRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
 
     }
     async fn net_symlink(&self, request: tonic::Request<SymlinkReq>)
         -> Result<tonic::Response<SymlinkRes>, tonic::Status> {
-            println!("in server symlink");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server symlink");
+                   let inputs = request.get_ref();
 
-            let response = SymlinkRes {
+                   let response = SymlinkRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
 
     }
     async fn net_readlink(&self, request: tonic::Request<ReadlinkReq>)
         -> Result<tonic::Response<ReadlinkRes>, tonic::Status> {
-            println!("in server readlink");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server readlink");
+                   let inputs = request.get_ref();
 
-            let response = ReadlinkRes {
+                   let response = ReadlinkRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
 
     }
     async fn net_release(&self, request: tonic::Request<ReleaseReq>)
         -> Result<tonic::Response<ReleaseRes>, tonic::Status> {
-            println!("in server release");
-            let inputs = request.get_ref();
+            todo!("this")
+                /*
+                   println!("in server release");
+                   let inputs = request.get_ref();
 
-            let response = ReleaseRes {
+                   let response = ReleaseRes {
 
-            };
+                   };
 
-            Ok(tonic::Response::new(response))
+                   Ok(tonic::Response::new(response))
+                   */
     }
 }

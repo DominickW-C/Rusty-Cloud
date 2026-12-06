@@ -7,6 +7,7 @@ use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 use std::fmt;
 
 use tokio::runtime::Handle;
@@ -33,16 +34,16 @@ pub struct FileNode {
     pub hash: Option<sha2::digest::Output<Sha256>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RustyCloud {
-    pub f_node: Mutex<HashMap<fuser::INodeNo, FileNode>>,
-    pub next_inode: Mutex<u64>,
-    pub free_inode: Mutex<Vec<u64>>,
+    pub f_node: Arc<Mutex<HashMap<fuser::INodeNo, FileNode>>>,
+    pub next_inode: Arc<Mutex<u64>>,
+    pub free_inode: Arc<Mutex<Vec<u64>>>,
     //TODO: make a free_fh
-    pub next_fh: AtomicU64,
+    pub next_fh: Arc<AtomicU64>,
 
-    pub splits: Mutex<HashMap<sha2::digest::Output<Sha256>, FileGrouped>>,
-    pub atomic_ino: Mutex<INodeNo>,
+    pub splits: Arc<Mutex<HashMap<sha2::digest::Output<Sha256>, FileGrouped>>>,
+    pub atomic_ino: Arc<Mutex<INodeNo>>,
     pub is_client: bool,
     //runtime and client for the net
     pub rt_handle: Handle,

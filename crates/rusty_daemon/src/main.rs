@@ -37,6 +37,7 @@ use std::path::Path;
 use std::fmt;
 use std::time::SystemTime;
 
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{
     AtomicU64,
@@ -67,7 +68,6 @@ use crate::datatypes::{
     RustyCloud, 
 };
 
-
 mod net;
 use crate::net::*;
 use tokio::runtime;
@@ -77,13 +77,13 @@ const TIMEOUT: time::Duration = time::Duration::new(2, 0);
 
 impl RustyCloud {
     pub fn new(is_client: bool, rt_handle: runtime::Handle) -> Self {
-        let next_inode =  Mutex::new(2);
-        let free_inode = Mutex::new(Vec::new());
-        let f_node = Mutex::new(HashMap::new());
-        let splits = Mutex::new(HashMap::new());
-        let atomic_ino = Mutex::new(INodeNo(0));
+        let next_inode =  Arc::new(Mutex::new(2));
+        let free_inode = Arc::new(Mutex::new(Vec::new()));
+        let f_node = Arc::new(Mutex::new(HashMap::new()));
+        let splits = Arc::new(Mutex::new(HashMap::new()));
+        let atomic_ino = Arc::new(Mutex::new(INodeNo(0)));
         //start at 3 to avoid any in,out,err confusion
-        let next_fh = AtomicU64::new(3);
+        let next_fh = Arc::new(AtomicU64::new(3));
         let root_attr = FileAttr {
             ino: INodeNo(1),
             size: 0,
@@ -155,6 +155,7 @@ impl RustyCloud {
             };
             let _request = tonic::Request::new(req);
         }
+        //TODO: i forogt i actually need to send a response to the server thats kinda important
 
         let new_d_node: FileNode = new_file_node(&new_directory_attr, &p_result.path.clone(), &str_ret).unwrap();
 
@@ -649,9 +650,6 @@ impl Filesystem for RustyCloud {
 async fn main () -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
 
-    //TODO: if the directory does not exist, make it
-    //path where the file will be mounted
-    let mountpoint = Path::new("/home/domc/rusty_cloud/fs_test");
     //sets default options
     let mut options = Config::default();
     //changes the mount_options to auto unmount
@@ -661,7 +659,13 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
     //lets any user access the filesystem
     options.acl = SessionACL::All;
 
+    /*
+     * cargo run: test
+     * cargo host: host on localhost:9987
+     * cargo connect [ip] [port] [mount location]
+     */
     if args.len() == 1 {
+        let mountpoint = Path::new("/home/domc/rusty_cloud/fs_test");
         println!("starting for testing");
 
         let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current());
@@ -674,10 +678,10 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
             println!("{}", e);
         }
         Ok(())
-    } else if args[2] == "host" {
+    } else if args[1] == "host" {
         let addr = "127.0.0.1:9987".parse()?;
 
-        let (tx, mut rx1) = broadcast::channel(32);
+        let (tx, mut _rx1) = broadcast::channel(32);
 
         let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current());
         // a server does not need the FS mounted
@@ -695,9 +699,43 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
 
         Ok(())
 
+    } else if args[1] == "connect" {
+        let mountpoint = Path::new(&args[4]);
+        println!("connecting to server {} on port {}...", args[2], args[3]);
+
+        //string concatenation
+        let str_1 = String::from("http://");
+        let str_2 = str_1 + &args[1];
+        let str_3 = str_2 + ":";
+        let connect_str = str_3 + &args[2];
+
+        let mut client = RustyNetProtoClient::connect(connect_str).await?;
+        let rusty_cloud_fs = RustyCloud::new(true, runtime::Handle::current());
+        //rusty cloud uses arc types and derives clone so doing this instea clones the pointers and
+        //not the actual data
+        let rusty_fs_clone = rusty_cloud_fs.clone();
+
+        let mut stream = client.subscribe(
+            rusty_net::SubscribeReq {
+                client_id: 1
+            }
+        ).await?.into_inner();
+
+        tokio::spawn(async move {
+            while let Ok(Some(event)) = stream.message().await {
+                process_fs_event(&rusty_fs_clone, event);
+            }
+        });
+
+        let mounted_fs = fuser::mount(rusty_cloud_fs, mountpoint, &options);
+        if let Err(e) = mounted_fs {
+            println!("An error occured when mounting the filesystem as a client");            
+            println!("{}", e);
+        }
+
+        Ok(())
     } else {
-        
-        println!("connecting to server {} on port {}", args[2], args[3]);
+        println!("Error: invalid start");
         Ok(())
     }
 }
