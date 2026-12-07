@@ -1,16 +1,14 @@
 pub use tonic::transport::Server;
-pub mod rusty_net {
-    tonic::include_proto!("rusty_net");
-}
-use rusty_net::*;
 
 use crate::RustyCloud;
 pub use tokio::sync::broadcast;
 use std::ffi::OsStr;
 use std::pin::Pin;
 
-pub use rusty_net::rusty_net_proto_client::RustyNetProtoClient;
-pub use rusty_net::rusty_net_proto_server::{ 
+use crate::datatypes::rusty_net::*;
+
+pub use crate::datatypes::rusty_net::rusty_net_proto_client::RustyNetProtoClient;
+pub use crate::datatypes::rusty_net::rusty_net_proto_server::{ 
     RustyNetProto, 
     RustyNetProtoServer,
 };
@@ -21,9 +19,16 @@ pub use tokio_stream::{
     StreamExt
 };
 
+use tonic::Status;
+
+use std::sync::atomic::Ordering;
+
 pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
 
     match event.action {
+        Some(fs_event::Action::AssignedClientId(..)) => {
+            panic!("this should never be called");
+        }
         Some(fs_event::Action::LookupEv(req)) => {
             todo!("finish process_fs_event");
         },
@@ -110,6 +115,13 @@ impl RustyNetProto for RustyNetProtoService {
     async fn subscribe(&self, _request: tonic::Request<SubscribeReq>)
         -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
             
+        let assigned_id = self.fs.next_client_id.as_ref().unwrap().fetch_add(1, Ordering::Relaxed);
+
+        //send over an id before we start subscibe to the server
+        let id_stream: tokio_stream::Once<Result<FsEvent, Status>> = tokio_stream::once(Ok(FsEvent {
+            action: Some(fs_event::Action::AssignedClientId(assigned_id))
+        }));
+
         let rx = self.tx.subscribe();
 
         let stream = BroadcastStream::new(rx).filter_map(|result| match result {
@@ -120,7 +132,10 @@ impl RustyNetProto for RustyNetProtoService {
             }
         });
 
-        Ok(tonic::Response::new(Box::pin(stream)))
+        //makes sure that the first thing that a client gets is its id
+        let combined_stream = id_stream.chain(stream); 
+
+        Ok(tonic::Response::new(Box::pin(combined_stream)))
     }
 
     async fn net_lookup(&self, _request: tonic::Request<LookupReq>) 

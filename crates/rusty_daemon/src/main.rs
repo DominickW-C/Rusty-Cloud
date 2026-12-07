@@ -66,17 +66,20 @@ use crate::datatypes::{
     FileGrouped,
     GroupType,
     RustyCloud, 
+    rusty_net,
+    rusty_net::*
 };
 
 mod net;
 use crate::net::*;
 use tokio::runtime;
 use tokio::sync::broadcast;
+use tonic::transport::Channel;
 
 const TIMEOUT: time::Duration = time::Duration::new(2, 0);
 
 impl RustyCloud {
-    pub fn new(is_client: bool, rt_handle: runtime::Handle) -> Self {
+    pub fn new(is_client: bool, rt_handle: runtime::Handle, grpc_client: Option<RustyNetProtoClient<Channel>>) -> Self {
         let next_inode =  Arc::new(Mutex::new(2));
         let free_inode = Arc::new(Mutex::new(Vec::new()));
         let f_node = Arc::new(Mutex::new(HashMap::new()));
@@ -108,6 +111,12 @@ impl RustyCloud {
             hash: None,
         });
 
+        let next_client_id = if is_client {
+            Some(Arc::new(AtomicU64::new(1)))
+        } else {
+            None
+        };
+
         Self { 
             f_node, 
             next_fh, 
@@ -116,7 +125,9 @@ impl RustyCloud {
             splits, 
             atomic_ino, 
             is_client,
-            rt_handle
+            rt_handle,
+            grpc_client,
+            next_client_id
         }
     }
 
@@ -145,17 +156,35 @@ impl RustyCloud {
             blksize: 4096,
             flags: 0
         };        
-        //WARNING: might be inefficient but code is a lot better
+
         let p_result = node_map.get(&parent).unwrap();
 
         if self.is_client {
+            let mut client = match self.grpc_client.clone() {
+                Some(cli) => cli,
+                None => {
+                    panic!("tried to send a client request from a server");
+                }
+            };
             let req = rusty_net::MkdirReq { 
                 ino: new_directory_attr.ino.into(), 
                 name: str_ret.clone() 
             };
-            let _request = tonic::Request::new(req);
+            let request = tonic::Request::new(req);
+
+            //move it forcing ownership to all variables inside the async
+            self.rt_handle.spawn(async move {
+                match client.net_mkdir(request).await {
+                    Ok(_) => {
+                        println!("success in sending client data to server");
+                    }
+                    Err(err) => {
+                        println!("error when sending client data");
+                        println!("{}", err);
+                    }
+                }
+            });
         }
-        //TODO: i forogt i actually need to send a response to the server thats kinda important
 
         let new_d_node: FileNode = new_file_node(&new_directory_attr, &p_result.path.clone(), &str_ret).unwrap();
 
@@ -668,7 +697,7 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         let mountpoint = Path::new("/home/domc/rusty_cloud/fs_test");
         println!("starting for testing");
 
-        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current());
+        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current(), None);
         //mounts the filesystem
         let mounted_fs = fuser::mount(rusty_cloud_fs, mountpoint, &options);
 
@@ -683,7 +712,7 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
 
         let (tx, mut _rx1) = broadcast::channel(32);
 
-        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current());
+        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current(), None);
         // a server does not need the FS mounted
         //let mounted_fs = fuser::mount(rusty_cloud_fs, mountpoint, &options);
 
@@ -710,16 +739,28 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         let connect_str = str_3 + &args[2];
 
         let mut client = RustyNetProtoClient::connect(connect_str).await?;
-        let rusty_cloud_fs = RustyCloud::new(true, runtime::Handle::current());
+        let rusty_cloud_fs = RustyCloud::new(true, runtime::Handle::current(), Some(client.clone()));
         //rusty cloud uses arc types and derives clone so doing this instea clones the pointers and
         //not the actual data
         let rusty_fs_clone = rusty_cloud_fs.clone();
 
         let mut stream = client.subscribe(
             rusty_net::SubscribeReq {
-                client_id: 1
+                client_id: 0
             }
         ).await?.into_inner();
+
+        let id_from_server = match stream.message().await? {
+            Some(FsEvent {
+                action: Some(fs_event::Action::AssignedClientId(id))
+            }) => id, 
+            _ => 0  
+        };
+
+        //this is a terrible way to deal with this but it works
+        if id_from_server == 0 {
+            panic!("problem getting a id from the server");
+        }
 
         tokio::spawn(async move {
             while let Ok(Some(event)) = stream.message().await {

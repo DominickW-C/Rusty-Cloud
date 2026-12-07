@@ -47,12 +47,12 @@ pub struct RustyCloud {
     pub is_client: bool,
     //runtime and client for the net
     pub rt_handle: Handle,
-    //pub grpc_client: rusty_net::fs_sync_client::FsSyncClient<Channel>
+    pub grpc_client: Option<rusty_net::rusty_net_proto_client::RustyNetProtoClient<Channel>>,
+    pub next_client_id: Option<Arc<AtomicU64>>
 
 }
 
-#[derive(Debug)]
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum GroupType {
     Same,
     New,

@@ -45,6 +45,7 @@ message FsEvent {
     SymlinkReq symlinkEv = 13; 
     ReadlinkReq readlinkEv = 14;
     ReleaseReq releaseEv = 15;
+    uint64 assignedClientId = 16;
   }
 }
 

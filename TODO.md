@@ -5,4 +5,5 @@ anext is i need to make it so that when a client calls
 mkdir, it actually gets sent to the server, right now I only 
 make the request and never send it
 
-
+client ids are now assigned, although everytime something happens that
+id needs to be sent to make sure the change isnt sent back to the server
