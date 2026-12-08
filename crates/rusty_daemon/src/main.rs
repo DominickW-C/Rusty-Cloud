@@ -79,7 +79,7 @@ use tonic::transport::Channel;
 const TIMEOUT: time::Duration = time::Duration::new(2, 0);
 
 impl RustyCloud {
-    pub fn new(is_client: bool, rt_handle: runtime::Handle, grpc_client: Option<RustyNetProtoClient<Channel>>) -> Self {
+    pub fn new(is_client: bool, rt_handle: runtime::Handle, grpc_client: Option<RustyNetProtoClient<Channel>>, client_id: Option<Arc<u64>>) -> Self {
         let next_inode =  Arc::new(Mutex::new(2));
         let free_inode = Arc::new(Mutex::new(Vec::new()));
         let f_node = Arc::new(Mutex::new(HashMap::new()));
@@ -87,6 +87,7 @@ impl RustyCloud {
         let atomic_ino = Arc::new(Mutex::new(INodeNo(0)));
         //start at 3 to avoid any in,out,err confusion
         let next_fh = Arc::new(AtomicU64::new(3));
+
         let root_attr = FileAttr {
             ino: INodeNo(1),
             size: 0,
@@ -127,7 +128,8 @@ impl RustyCloud {
             is_client,
             rt_handle,
             grpc_client,
-            next_client_id
+            next_client_id,
+            client_id
         }
     }
 
@@ -168,7 +170,8 @@ impl RustyCloud {
             };
             let req = rusty_net::MkdirReq { 
                 ino: new_directory_attr.ino.into(), 
-                name: str_ret.clone() 
+                name: str_ret.clone(),
+                client_id: *self.client_id.as_deref().unwrap()
             };
             let request = tonic::Request::new(req);
 
@@ -697,7 +700,7 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         let mountpoint = Path::new("/home/domc/rusty_cloud/fs_test");
         println!("starting for testing");
 
-        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current(), None);
+        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current(), None, None);
         //mounts the filesystem
         let mounted_fs = fuser::mount(rusty_cloud_fs, mountpoint, &options);
 
@@ -712,7 +715,7 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
 
         let (tx, mut _rx1) = broadcast::channel(32);
 
-        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current(), None);
+        let rusty_cloud_fs = RustyCloud::new(false, runtime::Handle::current(), None, None);
         // a server does not need the FS mounted
         //let mounted_fs = fuser::mount(rusty_cloud_fs, mountpoint, &options);
 
@@ -739,10 +742,6 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         let connect_str = str_3 + &args[2];
 
         let mut client = RustyNetProtoClient::connect(connect_str).await?;
-        let rusty_cloud_fs = RustyCloud::new(true, runtime::Handle::current(), Some(client.clone()));
-        //rusty cloud uses arc types and derives clone so doing this instea clones the pointers and
-        //not the actual data
-        let rusty_fs_clone = rusty_cloud_fs.clone();
 
         let mut stream = client.subscribe(
             rusty_net::SubscribeReq {
@@ -752,7 +751,8 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
 
         let id_from_server = match stream.message().await? {
             Some(FsEvent {
-                action: Some(fs_event::Action::AssignedClientId(id))
+                action: Some(fs_event::Action::AssignedClientId(id)),
+                origin_client_id: 0
             }) => id, 
             _ => 0  
         };
@@ -761,6 +761,11 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         if id_from_server == 0 {
             panic!("problem getting a id from the server");
         }
+
+        //rusty cloud uses arc types and derives clone so doing this instea clones the pointers and
+        //not the actual data
+        let rusty_cloud_fs = RustyCloud::new(true, runtime::Handle::current(), Some(client.clone()), Some(Arc::new(id_from_server)));
+        let rusty_fs_clone = rusty_cloud_fs.clone();
 
         tokio::spawn(async move {
             while let Ok(Some(event)) = stream.message().await {

@@ -48,7 +48,8 @@ pub struct RustyCloud {
     //runtime and client for the net
     pub rt_handle: Handle,
     pub grpc_client: Option<rusty_net::rusty_net_proto_client::RustyNetProtoClient<Channel>>,
-    pub next_client_id: Option<Arc<AtomicU64>>
+    pub next_client_id: Option<Arc<AtomicU64>>,
+    pub client_id: Option<Arc<u64>>,
 
 }
 

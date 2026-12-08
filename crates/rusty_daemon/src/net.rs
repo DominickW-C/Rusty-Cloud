@@ -25,6 +25,10 @@ use std::sync::atomic::Ordering;
 
 pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
 
+    if *fs.client_id.as_deref().unwrap() == event.origin_client_id {
+        return
+    }
+
     match event.action {
         Some(fs_event::Action::AssignedClientId(..)) => {
             panic!("this should never be called");
@@ -119,7 +123,8 @@ impl RustyNetProto for RustyNetProtoService {
 
         //send over an id before we start subscibe to the server
         let id_stream: tokio_stream::Once<Result<FsEvent, Status>> = tokio_stream::once(Ok(FsEvent {
-            action: Some(fs_event::Action::AssignedClientId(assigned_id))
+            action: Some(fs_event::Action::AssignedClientId(assigned_id)),
+            origin_client_id: 0
         }));
 
         let rx = self.tx.subscribe();
@@ -210,7 +215,8 @@ impl RustyNetProto for RustyNetProtoService {
             };
 
             let _ = self.tx.send(FsEvent{ 
-                action: Some(fs_event::Action::MkdirEv(inputs.clone())) 
+                action: Some(fs_event::Action::MkdirEv(inputs.clone())),
+                origin_client_id: inputs.client_id
             });
 
             Ok(tonic::Response::new(response))
