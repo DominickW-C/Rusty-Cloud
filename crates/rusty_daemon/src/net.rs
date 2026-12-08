@@ -28,7 +28,7 @@ pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
     if *fs.client_id.as_deref().unwrap() == event.origin_client_id {
         return
     }
-
+    
     match event.action {
         Some(fs_event::Action::AssignedClientId(..)) => {
             panic!("this should never be called");
@@ -46,7 +46,7 @@ pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
             todo!("finish process_fs_event");
         },
         Some(fs_event::Action::MkdirEv(req)) => {
-            let _ = fs.core_mkdir(fuser::INodeNo(req.ino), OsStr::new(&req.name));
+            let _ = fs.core_mkdir(fuser::INodeNo(req.ino), OsStr::new(&req.name), None);
         },
         Some(fs_event::Action::RmdirEv(req)) => {
             todo!("finish process_fs_event");
@@ -205,7 +205,7 @@ impl RustyNetProto for RustyNetProtoService {
             println!("in server mkdir");
             let inputs = request.get_ref();
 
-            let fuse_file_attr = self.fs.core_mkdir(fuser::INodeNo(inputs.ino), OsStr::new(&inputs.name)).unwrap();
+            let fuse_file_attr = self.fs.core_mkdir(fuser::INodeNo(inputs.ino), OsStr::new(&inputs.name), None).unwrap();
 
             let proto_file_attr = convert_fuse_attr(fuse_file_attr);
 
@@ -216,7 +216,7 @@ impl RustyNetProto for RustyNetProtoService {
 
             let _ = self.tx.send(FsEvent{ 
                 action: Some(fs_event::Action::MkdirEv(inputs.clone())),
-                origin_client_id: inputs.client_id
+                origin_client_id: inputs.client_id,
             });
 
             Ok(tonic::Response::new(response))

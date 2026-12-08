@@ -11,6 +11,7 @@ use crate::FileNode;
 use crate::datatypes::RustyCloud;
 
 pub fn unwrap_parent_dir(node_map: &mut HashMap<fuser::INodeNo, FileNode>, parent_ino: INodeNo) -> &mut HashMap<String, u64> {
+    println!("DEBUG: unwrapping inode {}", parent_ino);
     //might cause issues being always get_mut??
     match node_map.get_mut(&parent_ino) {
         Some(parent_node) => {

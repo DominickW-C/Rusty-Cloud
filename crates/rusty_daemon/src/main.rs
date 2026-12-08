@@ -97,7 +97,7 @@ impl RustyCloud {
             ctime: UNIX_EPOCH,
             crtime: UNIX_EPOCH, 
             kind: FileType::Directory, 
-            perm: 755,
+            perm: 0o755,
             nlink: 2,
             uid: 0,
             gid: 0,
@@ -105,6 +105,7 @@ impl RustyCloud {
             blksize: 4096,
             flags: 0
         };
+
         f_node.lock().unwrap().insert(fuser::INodeNo(1), FileNode {
             attr: root_attr,
             file_type: NodeKind::Directory { children: HashMap::new() },
@@ -112,7 +113,7 @@ impl RustyCloud {
             hash: None,
         });
 
-        let next_client_id = if is_client {
+        let next_client_id = if !is_client {
             Some(Arc::new(AtomicU64::new(1)))
         } else {
             None
@@ -133,7 +134,7 @@ impl RustyCloud {
         }
     }
 
-    pub fn core_mkdir(&self, parent:INodeNo, name: &OsStr) -> Result<FileAttr, i32> {
+    pub fn core_mkdir(&self, parent: INodeNo, name: &OsStr, og_client: Option<u64>) -> Result<FileAttr, i32> {
         let mut node_map = self.f_node.lock().unwrap();
         let children = unwrap_parent_dir(&mut node_map, parent);
         let str_name =  name.to_str().unwrap();
@@ -150,7 +151,7 @@ impl RustyCloud {
             ctime: UNIX_EPOCH,
             crtime:UNIX_EPOCH,
             kind: FileType::Directory,
-            perm: 755,
+            perm: 0o755,
             nlink: 2,
             uid: 0,
             gid: 0,
@@ -161,7 +162,19 @@ impl RustyCloud {
 
         let p_result = node_map.get(&parent).unwrap();
 
-        if self.is_client {
+        let og_client_id = match og_client {
+            Some(id) => id,
+            None => 0 
+        };
+        
+        //technically can be a bug if there are 9999999999999 people connected
+        let self_client_id = match self.client_id.as_deref() {
+            Some(id) => id.clone(),
+            None => 9999999999999999 
+        };
+
+        //this can not be called if the original client does not match the current client
+        if self.is_client && self_client_id == og_client_id {
             let mut client = match self.grpc_client.clone() {
                 Some(cli) => cli,
                 None => {
@@ -169,7 +182,7 @@ impl RustyCloud {
                 }
             };
             let req = rusty_net::MkdirReq { 
-                ino: new_directory_attr.ino.into(), 
+                ino: parent.0, 
                 name: str_ret.clone(),
                 client_id: *self.client_id.as_deref().unwrap()
             };
@@ -307,7 +320,7 @@ impl Filesystem for RustyCloud {
             ctime: UNIX_EPOCH,
             crtime:UNIX_EPOCH,
             kind: FileType::RegularFile,
-            perm: 755,
+            perm: 0o755,
             nlink: 1,
             uid: 0,
             gid: 0,
@@ -326,7 +339,11 @@ impl Filesystem for RustyCloud {
     }
 
     fn mkdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, _mode: u32, _umask: u32, reply: ReplyEntry) {
-        let new_directory_attr = self.core_mkdir(parent, name).unwrap();   
+        let og_id = match self.client_id.as_deref() {
+            Some(id) => Some(id.clone()), 
+            None => None 
+        };
+        let new_directory_attr = self.core_mkdir(parent, name, og_id).unwrap();   
         reply.entry(&TIMEOUT, &new_directory_attr, Generation(0));
     }
 
@@ -641,7 +658,7 @@ impl Filesystem for RustyCloud {
             ctime: UNIX_EPOCH,
             crtime:UNIX_EPOCH,
             kind: FileType::Symlink,
-            perm: 755,
+            perm: 0o755,
             nlink: 2,
             uid: 0,
             gid: 0,
@@ -711,6 +728,7 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         }
         Ok(())
     } else if args[1] == "host" {
+        println!("starting as a host...");
         let addr = "127.0.0.1:9987".parse()?;
 
         let (tx, mut _rx1) = broadcast::channel(32);
@@ -737,9 +755,9 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
 
         //string concatenation
         let str_1 = String::from("http://");
-        let str_2 = str_1 + &args[1];
+        let str_2 = str_1 + &args[2];
         let str_3 = str_2 + ":";
-        let connect_str = str_3 + &args[2];
+        let connect_str = str_3 + &args[3];
 
         let mut client = RustyNetProtoClient::connect(connect_str).await?;
 
@@ -752,7 +770,7 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         let id_from_server = match stream.message().await? {
             Some(FsEvent {
                 action: Some(fs_event::Action::AssignedClientId(id)),
-                origin_client_id: 0
+                origin_client_id: 0,
             }) => id, 
             _ => 0  
         };
