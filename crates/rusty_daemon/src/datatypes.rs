@@ -85,3 +85,8 @@ pub struct FileGrouped {
     pub group_breaks: Vec<usize>,
     pub made_from: sha2::digest::Output<Sha256>
 }
+
+pub struct CoreCreateReturn {
+    pub file_attr: FileAttr,
+    pub fh: u64
+}

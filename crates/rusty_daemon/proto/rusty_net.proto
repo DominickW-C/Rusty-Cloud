@@ -6,21 +6,15 @@ syntax = "proto3";
 package rusty_net;
 
 service RustyNetProto {
-  rpc NetLookup(LookupReq) returns (LookupRes); 
-  rpc NetGetattr(GetattrReq) returns (GetattrRes);
   rpc NetSetattr(SetattrReq) returns (SetattrRes);
   rpc NetCreate(CreateReq) returns (CreateRes);
   rpc NetMkdir(MkdirReq) returns (MkdirRes);
   rpc NetRmdir(RmdirReq) returns (RmdirRes);
   rpc NetUnlink(UnlinkReq) returns (UnlinkRes);
   rpc NetRename(RenameReq) returns (RenameRes);
-  rpc NetRead(ReadReq) returns (ReadRes);
-  rpc NetReaddir(ReaddirReq) returns (ReaddirRes);
   rpc NetWrite(WriteReq) returns (WriteRes);
   rpc NetLink(LinkReq) returns (LinkRes);
   rpc NetSymlink(SymlinkReq) returns (SymlinkRes);
-  rpc NetReadlink(ReadlinkReq) returns (ReadlinkRes);
-  rpc NetRelease(ReleaseReq) returns (ReleaseRes);
   rpc Subscribe(SubscribeReq) returns (stream FsEvent);
 }
 
@@ -31,29 +25,17 @@ message SubscribeReq {
 message FsEvent {
   uint64 originClientId = 1;
   oneof action {
-    LookupReq lookupEv = 2;
-    GetattrReq getattrEv = 3;
-    SetattrReq setattrEv = 4;
-    CreateReq createEv = 5;
-    MkdirReq mkdirEv = 6;
-    RmdirReq rmdirEv = 7;
-    UnlinkReq unlinkEv = 8;
-    RenameReq renameEv = 9;
-    ReadReq readEv = 10;
-    ReaddirReq readdirEv = 11;
-    WriteReq writeEv = 12;
-    LinkReq linkEv = 13;
-    SymlinkReq symlinkEv = 14; 
-    ReadlinkReq readlinkEv = 15;
-    ReleaseReq releaseEv = 16;
-    uint64 assignedClientId = 17;
+    SetattrReq setattrEv = 2;
+    CreateReq createEv = 3;
+    MkdirReq mkdirEv = 4;
+    RmdirReq rmdirEv = 5;
+    UnlinkReq unlinkEv = 6;
+    RenameReq renameEv = 7;
+    WriteReq writeEv = 8;
+    LinkReq linkEv = 9;
+    SymlinkReq symlinkEv = 10; 
+    uint64 assignedClientId = 11;
   }
-}
-
-message LookupReq {
-  uint64 parent_ino = 1;
-  string file_name = 2;
-  uint64 clientId = 3;
 }
 
 message FileAttr {
@@ -64,21 +46,6 @@ message FileAttr {
   uint64 uid = 5;
   uint64 gid = 6;
   //might need more?
-}
-
-message LookupRes {
-  bool found = 1; 
-  FileAttr attr = 2;
-}
-
-message GetattrReq {
-  uint64 ino = 1;
-  uint64 clientId = 2;
-}
-
-message GetattrRes {
-  bool found = 1;
-  FileAttr attr = 2;
 }
 
 message SetattrReq {
@@ -102,8 +69,6 @@ message CreateReq {
 message CreateRes {
   bool found = 1;
   FileAttr attr = 2;
-  string resultPath = 3;
-  string strRet = 4;
 }
 
 message MkdirReq {
@@ -125,7 +90,6 @@ message RmdirReq {
 
 message RmdirRes {
   bool found = 1;
-  FileAttr attr = 2;
 }
 
 message UnlinkReq {
@@ -150,39 +114,15 @@ message RenameRes {
   bool found = 1;   
 }
 
-//TODO: skipping open, shouldn't be needed?
-
-message ReadReq {
-  uint64 ino = 1;
-  uint64 clientId = 2;
-}
-
-message ReadRes {
-  bool found = 1;
-  bytes data = 2;
-}
-
-message ReaddirReq {
-  uint64 ino = 1;
-  uint64 offset = 2;
-  uint64 clientId = 3;
-}
-
 //Filetype will be 0, 1, 2 relating
 //0: Directory
 //1: file
 //2: symlink
-message dirEntry {
+message DirEntry {
   uint64 ino = 1;
   uint64 offset = 2;
   uint32 fileType = 3;
   string name = 4;
-}
-
-//TODO: I think this will be fine since the function ends with ok
-message ReaddirRes {
-  bool found = 1;
-  repeated dirEntry dirEntries = 2;
 }
 
 message WriteReq {
@@ -218,24 +158,4 @@ message SymlinkReq {
 message SymlinkRes {
   bool found = 1;
   FileAttr attr = 2;
-}
-
-message ReadlinkReq {
-  uint64 ino = 1;
-  uint64 clientId = 2;
-}
-
-message ReadlinkRes {
-  bool found = 1;
-  bytes data = 2; 
-}
-
-//TODO: may need just to confirm a close across systems?
-message ReleaseReq {
-  uint64 ino = 1;
-  uint64 clientId = 2;
-}
-
-message ReleaseRes {
-  bool found = 1;
 }

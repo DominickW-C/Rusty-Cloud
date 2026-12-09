@@ -9,3 +9,14 @@ client ids are now assigned, although everytime something happens that
 id needs to be sent to make sure the change isnt sent back to the server
 
 now clients should not broadcast to each other, ready to test for mkdir
+
+
+THINGS I WILL HAVE TO TEST
+
+- changing permissions
+- links
+- symlinks
+- unlinking
+- renaming
+
+- writing to a file although this will be later

@@ -65,7 +65,8 @@ use crate::datatypes::{
     NodeKind,
     FileGrouped,
     GroupType,
-    RustyCloud, 
+    RustyCloud,
+    CoreCreateReturn,
     rusty_net,
     rusty_net::*
 };
@@ -162,18 +163,11 @@ impl RustyCloud {
 
         let p_result = node_map.get(&parent).unwrap();
 
-        let og_client_id = match og_client {
-            Some(id) => id,
-            None => 0 
-        };
-        
-        //technically can be a bug if there are 9999999999999 people connected
+        let og_client_id = og_client.unwrap_or_default();
         let self_client_id = match self.client_id.as_deref() {
-            Some(id) => id.clone(),
-            None => 9999999999999999 
+            Some(id) => *id,
+            None => u64::MAX 
         };
-
-        //this can not be called if the original client does not match the current client
         if self.is_client && self_client_id == og_client_id {
             let mut client = match self.grpc_client.clone() {
                 Some(cli) => cli,
@@ -206,6 +200,331 @@ impl RustyCloud {
 
         node_map.insert(INodeNo(ino_num), new_d_node);
         Ok(new_directory_attr)
+    }
+
+    pub fn core_rmdir(&self, parent: INodeNo, name: &OsStr, og_client: Option<u64>) {
+        let mut node_map = self.f_node.lock().unwrap();
+        let children = unwrap_parent_dir(&mut node_map, parent);
+
+        let name_string = String::from(name.to_str().unwrap());
+        let ino_num = children.remove(&name_string).unwrap();
+        node_map.remove(&INodeNo(ino_num));
+        self.free_inode.lock().unwrap().push(ino_num);
+
+        let og_client_id = og_client.unwrap_or_default();
+        let self_client_id = match self.client_id.as_deref() {
+            Some(id) => *id,
+            None => u64::MAX 
+        };
+
+        if self.is_client && self_client_id == og_client_id {
+            let mut client = match self.grpc_client.clone() {
+                Some(cli) => cli,
+                None => {
+                    panic!("tried to send a client request from a server");
+                }
+            };
+            let req = rusty_net::RmdirReq { 
+                ino: parent.0, 
+                name: name_string.clone(),
+                client_id: *self.client_id.as_deref().unwrap()
+            };
+            let request = tonic::Request::new(req);
+
+            //move it forcing ownership to all variables inside the async
+            self.rt_handle.spawn(async move {
+                match client.net_rmdir(request).await {
+                    Ok(_) => {
+                        println!("success in sending client data to server");
+                    }
+                    Err(err) => {
+                        println!("error when sending client data");
+                        println!("{}", err);
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn core_create(&self, parent: INodeNo, name: &OsStr, og_client: Option<u64>) -> Result<CoreCreateReturn, i32> {
+        println!("creating a file");
+        let mut node_map = self.f_node.lock().unwrap();
+        let children = unwrap_parent_dir(&mut node_map, parent);
+        //TODO: clean up var names
+        let str_name =  name.to_str().unwrap();
+        let str_ret = String::from(str_name);
+        let ino_num: u64 = new_inode_no(self);
+        children.insert(str_ret.clone(), ino_num);
+
+        let new_file_attr: fuser::FileAttr = FileAttr {
+            ino: INodeNo(ino_num),
+            size: 0,
+            blocks: 0,
+            atime: UNIX_EPOCH,
+            mtime: UNIX_EPOCH,
+            ctime: UNIX_EPOCH,
+            crtime:UNIX_EPOCH,
+            kind: FileType::RegularFile,
+            perm: 0o755,
+            nlink: 1,
+            uid: 0,
+            gid: 0,
+            rdev: 0,
+            blksize: 4096,
+            flags: 0
+        };
+        //WARNING: might be inefficient but code is a lot better
+        let p_result = node_map.get(&parent).unwrap();
+        let new_f_node: FileNode = new_file_node(&new_file_attr, &p_result.path.clone(), &str_ret).unwrap();
+        node_map.insert(INodeNo(ino_num), new_f_node);
+
+        let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
+
+        let og_client_id = og_client.unwrap_or_default();
+        let self_client_id = match self.client_id.as_deref() {
+            Some(id) => *id,
+            None => u64::MAX 
+        };
+        if self.is_client && self_client_id == og_client_id {
+            let mut client = match self.grpc_client.clone() {
+                Some(cli) => cli,
+                None => {
+                    panic!("tried to send a client request from a server");
+                }
+            };
+            let req = rusty_net::CreateReq { 
+                ino: parent.0, 
+                name: str_ret.clone(),
+                client_id: *self.client_id.as_deref().unwrap()
+            };
+            let request = tonic::Request::new(req);
+
+            //move it forcing ownership to all variables inside the async
+            self.rt_handle.spawn(async move {
+                match client.net_create(request).await {
+                    Ok(_) => {
+                        println!("success in sending client data to server");
+                    }
+                    Err(err) => {
+                        println!("error when sending client data");
+                        println!("{}", err);
+                    }
+                }
+            });
+        }
+
+        Ok(CoreCreateReturn {
+            file_attr: new_file_attr,
+            fh,
+        })
+    }
+
+    pub fn core_rename(&self, parent: INodeNo, name: &OsStr, newparent: INodeNo,
+        newname: &OsStr, og_client: Option<u64>) -> bool {
+        let return_val: bool;
+        println!("rename of a file is happening");
+        println!("new name is {:?}", newname);
+        let mut node_map = self.f_node.lock().unwrap(); 
+        let mut a_ino = self.atomic_ino.lock().unwrap();
+        let children = unwrap_parent_dir(&mut node_map, parent);
+        let old_name: String = String::from(name.to_str().unwrap());
+        let new_name: String = String::from(newname.to_str().unwrap());
+        match children.get_mut(&old_name) {
+            Some(_) => {
+                let ino: u64 = children.remove(&old_name).unwrap(); 
+                *a_ino = INodeNo(ino);
+                if parent == newparent {
+                    children.insert(new_name.clone(), ino);
+                    return_val = true;
+                } else {
+                    let new_children = unwrap_parent_dir(&mut node_map, newparent);
+                    new_children.insert(new_name.clone(), ino);
+                    return_val = true;
+                }
+                //need to update the path of it also
+                match node_map.get_mut(&INodeNo(ino)) {
+                    Some(node) => {
+                        while node.path.pop().unwrap() != '/' {}
+                        node.path.push('/');
+                        node.path.insert_str(node.path.len(), newname.to_str().unwrap());
+                    }
+                    None => {
+                        println!("should never happen");
+                    }
+                }
+            } 
+            None => {
+                println!("could not find file to rename");
+                return_val = false;
+            }
+        }
+
+        let og_client_id = og_client.unwrap_or_default();
+        let self_client_id = match self.client_id.as_deref() {
+            Some(id) => *id,
+            None => u64::MAX 
+        };
+        if self.is_client && self_client_id == og_client_id {
+            let mut client = match self.grpc_client.clone() {
+                Some(cli) => cli,
+                None => {
+                    panic!("tried to send a client request from a server");
+                }
+            };
+            let req = rusty_net::RenameReq { 
+                ino: parent.0, 
+                name: old_name,
+                new_ino: newparent.0,
+                new_name,
+                client_id: *self.client_id.as_deref().unwrap()
+            };
+            let request = tonic::Request::new(req);
+
+            //move it forcing ownership to all variables inside the async
+            self.rt_handle.spawn(async move {
+                match client.net_rename(request).await {
+                    Ok(_) => {
+                        println!("success in sending client data to server");
+                    }
+                    Err(err) => {
+                        println!("error when sending client data");
+                        println!("{}", err);
+                    }
+                }
+            });
+        }
+
+        return_val
+    }
+
+    /*
+       pub fn core_link() -> {
+
+       }
+       */
+
+    pub fn core_unlink(&self, parent: INodeNo, name: &OsStr, og_client: Option<u64>) {
+        println!("unlinking a file");
+        let mut node_map = self.f_node.lock().unwrap();
+        let children = unwrap_parent_dir(&mut node_map, parent);
+        let name_string = String::from(name.to_str().unwrap());
+        let ino_num = children.remove(&name_string).unwrap();
+
+        //removed from the parent, although if it was a link we want to 
+        //keep the other reference to it
+        let file_node = node_map.get_mut(&INodeNo(ino_num)).unwrap();
+        if file_node.attr.nlink > 1 {
+            file_node.attr.nlink -= 1;
+        } else {
+            node_map.remove(&INodeNo(ino_num));
+            self.free_inode.lock().unwrap().push(ino_num);
+        }
+
+        let og_client_id = og_client.unwrap_or_default(); 
+        let self_client_id = match self.client_id.as_deref() {
+            Some(id) => *id,
+            None => u64::MAX 
+        };
+        if self.is_client && self_client_id == og_client_id {
+            let mut client = match self.grpc_client.clone() {
+                Some(cli) => cli,
+                None => {
+                    panic!("tried to send a client request from a server");
+                }
+            };
+            let req = rusty_net::UnlinkReq { 
+                ino: parent.0, 
+                name: name_string.clone(),
+                client_id: *self.client_id.as_deref().unwrap()
+            };
+            let request = tonic::Request::new(req);
+
+            //move it forcing ownership to all variables inside the async
+            self.rt_handle.spawn(async move {
+                match client.net_unlink(request).await {
+                    Ok(_) => {
+                        println!("success in sending client data to server");
+                    }
+                    Err(err) => {
+                        println!("error when sending client data");
+                        println!("{}", err);
+                    }
+                }
+            });
+        }
+
+    }
+
+    pub fn core_symlink(&self, parent: INodeNo, link_name: &OsStr, target: &Path, og_client: Option<u64>) -> Result<FileAttr, i32> {
+        let mut node_map = self.f_node.lock().unwrap();
+
+        let sym_ino: u64 = new_inode_no(self);
+        let children = unwrap_parent_dir(&mut node_map, parent);
+        let sym_str: &str = link_name.to_str().unwrap();
+        children.insert(String::from(sym_str), sym_ino);
+
+        //now the sym link exists in parent, add to node_map 
+        let sym_attr = FileAttr {
+            ino: INodeNo(sym_ino),
+            size: 0,
+            blocks: 0,
+            atime: UNIX_EPOCH,
+            mtime: UNIX_EPOCH,
+            ctime: UNIX_EPOCH,
+            crtime:UNIX_EPOCH,
+            kind: FileType::Symlink,
+            perm: 0o755,
+            nlink: 2,
+            uid: 0,
+            gid: 0,
+            rdev: 0,
+            blksize: 4096,
+            flags: 0
+        };
+        let p_node = node_map.get(&parent).unwrap();
+        let sym_node = FileNode {
+            attr: sym_attr,
+            file_type: NodeKind::Symlink { target_ino: String::from(target.to_str().unwrap()) }, 
+            path: p_node.path.clone() + sym_str,
+            hash: None,
+        };
+        node_map.insert(INodeNo(sym_ino), sym_node);
+
+        let og_client_id = og_client.unwrap_or_default(); 
+        let self_client_id = match self.client_id.as_deref() {
+            Some(id) => *id,
+            None => u64::MAX 
+        };
+        if self.is_client && self_client_id == og_client_id {
+            let mut client = match self.grpc_client.clone() {
+                Some(cli) => cli,
+                None => {
+                    panic!("tried to send a client request from a server");
+                }
+            };
+            let req = rusty_net::SymlinkReq { 
+                ino: parent.0, 
+                name: link_name.to_str().unwrap().to_string(),
+                target: target.to_str().unwrap().to_string(),
+                client_id: *self.client_id.as_deref().unwrap()
+            };
+            let request = tonic::Request::new(req);
+
+            //move it forcing ownership to all variables inside the async
+            self.rt_handle.spawn(async move {
+                match client.net_symlink(request).await {
+                    Ok(_) => {
+                        println!("success in sending client data to server");
+                    }
+                    Err(err) => {
+                        println!("error when sending client data");
+                        println!("{}", err);
+                    }
+                }
+            });
+        }
+
+        Ok(sym_attr)
     }
 }
 
@@ -302,121 +621,51 @@ impl Filesystem for RustyCloud {
     }
 
     fn create(&self, _req: &Request, parent: INodeNo, name: &OsStr, _mode: u32, _umask: u32, _flags: i32, reply: ReplyCreate) {
-        println!("creating a file");
-        let mut node_map = self.f_node.lock().unwrap();
-        let children = unwrap_parent_dir(&mut node_map, parent);
-        //TODO: clean up var names
-        let str_name =  name.to_str().unwrap();
-        let str_ret = String::from(str_name);
-        let ino_num: u64 = new_inode_no(self);
-        children.insert(str_ret.clone(), ino_num);
+        let og_id = self.client_id.as_deref().copied();
 
-        let new_file_attr: fuser::FileAttr = FileAttr {
-            ino: INodeNo(ino_num),
-            size: 0,
-            blocks: 0,
-            atime: UNIX_EPOCH,
-            mtime: UNIX_EPOCH,
-            ctime: UNIX_EPOCH,
-            crtime:UNIX_EPOCH,
-            kind: FileType::RegularFile,
-            perm: 0o755,
-            nlink: 1,
-            uid: 0,
-            gid: 0,
-            rdev: 0,
-            blksize: 4096,
-            flags: 0
-        };
-        //WARNING: might be inefficient but code is a lot better
-        let p_result = node_map.get(&parent).unwrap();
-        let new_f_node: FileNode = new_file_node(&new_file_attr, &p_result.path.clone(), &str_ret).unwrap();
-        node_map.insert(INodeNo(ino_num), new_f_node);
+        let core_create_result = self.core_create(parent, name, og_id).unwrap();
 
-
-        let fh = self.next_fh.fetch_add(1, Ordering::Relaxed);
-        reply.created(&TIMEOUT, &new_file_attr, Generation(0), FileHandle(fh), FopenFlags::empty())
+        reply.created(
+            &TIMEOUT, 
+            &core_create_result.file_attr, 
+            Generation(0), 
+            FileHandle(core_create_result.fh), 
+            FopenFlags::empty()
+        )
     }
 
     fn mkdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, _mode: u32, _umask: u32, reply: ReplyEntry) {
-        let og_id = match self.client_id.as_deref() {
-            Some(id) => Some(id.clone()), 
-            None => None 
-        };
+        let og_id = self.client_id.as_deref().copied();
         let new_directory_attr = self.core_mkdir(parent, name, og_id).unwrap();   
         reply.entry(&TIMEOUT, &new_directory_attr, Generation(0));
     }
 
     fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        let mut node_map = self.f_node.lock().unwrap();
-        let children = unwrap_parent_dir(&mut node_map, parent);
+        let og_id = self.client_id.as_deref().copied();
 
-        let name_string = String::from(name.to_str().unwrap());
-        let ino_num = children.remove(&name_string).unwrap();
-        node_map.remove(&INodeNo(ino_num));
-        self.free_inode.lock().unwrap().push(ino_num);
+        self.core_rmdir(parent, name, og_id);
         reply.ok();
     }
 
     fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
-        println!("unlinking a file");
-        let mut node_map = self.f_node.lock().unwrap();
-        let children = unwrap_parent_dir(&mut node_map, parent);
-        let name_string = String::from(name.to_str().unwrap());
-        let ino_num = children.remove(&name_string).unwrap();
+        let og_id = self.client_id.as_deref().copied();
 
-        //removed from the parent, although if it was a link we want to 
-        //keep the other reference to it
-        let file_node = node_map.get_mut(&INodeNo(ino_num)).unwrap();
-        if file_node.attr.nlink > 1 {
-            file_node.attr.nlink -= 1;
-        } else {
-            node_map.remove(&INodeNo(ino_num));
-            self.free_inode.lock().unwrap().push(ino_num);
-        }
+        self.core_unlink(parent, name, og_id);
+
         reply.ok();
     }
 
     fn rename(&self, _req: &Request, parent: INodeNo, name: &OsStr, newparent: INodeNo, 
         newname: &OsStr, _flags: RenameFlags, reply: ReplyEmpty) {
-        println!("rename of a file is happening");
-        println!("new name is {:?}", newname);
-        let mut node_map = self.f_node.lock().unwrap(); 
-        let mut a_ino = self.atomic_ino.lock().unwrap();
-        let children = unwrap_parent_dir(&mut node_map, parent);
-        let old_name: String = String::from(name.to_str().unwrap());
-        let new_name: String = String::from(newname.to_str().unwrap());
-        match children.get_mut(&old_name) {
-            Some(_) => {
-                let ino: u64 = children.remove(&old_name).unwrap(); 
-                *a_ino = INodeNo(ino);
-                if parent == newparent {
-                    children.insert(new_name, ino);
-                    reply.ok()
-                } else {
-                    let new_children = unwrap_parent_dir(&mut node_map, newparent);
-                    new_children.insert(new_name, ino);
-                    reply.ok();
-                }
-                //need to update the path of it also
-                match node_map.get_mut(&INodeNo(ino)) {
-                    Some(node) => {
-                        while node.path.pop().unwrap() != '/' {}
-                        node.path.push('/');
-                        node.path.insert_str(node.path.len(), newname.to_str().unwrap());
-                    }
-                    None => {
-                        println!("should never happen");
-                    }
-                }
-            } 
-            None => {
-                println!("could not find file to rename");
-                reply.error(Errno::ENOENT)
-            }
+        let og_id = self.client_id.as_deref().copied();
+
+        let is_ok = self.core_rename(parent, name, newparent, newname, og_id);
+
+        if is_ok {
+            reply.ok()
+        } else {
+            reply.error(Errno::ENOENT)
         }
-
-
     }
 
     fn open(&self, _req: &Request, _ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
@@ -531,20 +780,20 @@ impl Filesystem for RustyCloud {
 
                                 for ii in 0..old_file_group.group_type.len() {
                                     for yy in 0..new_file_group.group_type.len() {
-                                            if old_file_group.data_group[ii] == new_file_group.data_group[yy] {
-                                                new_file_group.group_type[yy] = GroupType::Same;
-                                            } 
+                                        if old_file_group.data_group[ii] == new_file_group.data_group[yy] {
+                                            new_file_group.group_type[yy] = GroupType::Same;
+                                        } 
                                     }
                                 }
                                 //remove the old hash from the list
                                 splits.remove(&old_hash);
-                                
-                                /*
-                                for ty in 0..new_file_group.group_type.len() {
-                                    new_file_group.group_type[ty] = GroupType::Same;
 
-                                }
-                                */
+                                /*
+                                   for ty in 0..new_file_group.group_type.len() {
+                                   new_file_group.group_type[ty] = GroupType::Same;
+
+                                   }
+                                   */
                                 println!("inserting hash into splits {:?}", file_hash);
                                 splits.insert(file_hash, new_file_group);
                                 node.hash = Some(file_hash);
@@ -641,39 +890,10 @@ impl Filesystem for RustyCloud {
     }
 
     fn symlink (&self, _req: &Request, parent: INodeNo, link_name: &OsStr, target: &Path, reply: ReplyEntry) {
-        let mut node_map = self.f_node.lock().unwrap();
+        let og_id = self.client_id.as_deref().copied();
 
-        let sym_ino: u64 = new_inode_no(self);
-        let children = unwrap_parent_dir(&mut node_map, parent);
-        let sym_str: &str = link_name.to_str().unwrap();
-        children.insert(String::from(sym_str), sym_ino);
+        let sym_attr = self.core_symlink(parent, link_name, target, og_id).unwrap();
 
-        //now the sym link exists in parent, add to node_map 
-        let sym_attr = FileAttr {
-            ino: INodeNo(sym_ino),
-            size: 0,
-            blocks: 0,
-            atime: UNIX_EPOCH,
-            mtime: UNIX_EPOCH,
-            ctime: UNIX_EPOCH,
-            crtime:UNIX_EPOCH,
-            kind: FileType::Symlink,
-            perm: 0o755,
-            nlink: 2,
-            uid: 0,
-            gid: 0,
-            rdev: 0,
-            blksize: 4096,
-            flags: 0
-        };
-        let p_node = node_map.get(&parent).unwrap();
-        let sym_node = FileNode {
-            attr: sym_attr,
-            file_type: NodeKind::Symlink { target_ino: String::from(target.to_str().unwrap()) }, 
-            path: p_node.path.clone() + sym_str,
-            hash: None,
-        };
-        node_map.insert(INodeNo(sym_ino), sym_node);
         reply.entry(&TIMEOUT, &sym_attr, Generation(0));
     }
 
