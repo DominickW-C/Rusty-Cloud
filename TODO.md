@@ -13,10 +13,15 @@ now clients should not broadcast to each other, ready to test for mkdir
 
 THINGS I WILL HAVE TO TEST
 
-- changing permissions
+- changing permissions (make sure this actually works on standard fs)
 - links
 - symlinks
 - unlinking
 - renaming
 
 - writing to a file although this will be later
+
+
+trying to work on sending a snapshot of the file, 
+the proto file should be all set so now it is calling 
+it, and sending the correct stuff to the client

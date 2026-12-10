@@ -135,6 +135,70 @@ impl RustyCloud {
         }
     }
 
+    pub fn core_setattr(&self, ino: INodeNo, size: Option<u64>, og_client: Option<u64>) -> Result<FileAttr, i32> {
+        let mut ignore_net_call = false;
+        let mut hash_m = self.f_node.lock().unwrap();
+        println!("trying to unwrap inode {}", ino.0);
+        let node = hash_m.get_mut(&ino).unwrap();
+        //size can be none
+        //NOTE: Check to see what is happening here
+        match size {
+            Some(re) => {
+                node.attr.size = re;
+                match &mut node.file_type {
+                    NodeKind::File { file_data } => {
+                        file_data.resize(re as usize, 0);                  
+                    }
+                    NodeKind::Directory { .. } => {
+                        println!("doing nothing now here");
+                    }, 
+                    NodeKind::Symlink { .. } => {
+                        println!("doing nothing now here");
+                    }
+                }
+            }
+            None => {
+                println!("i don't know what will happen here");
+                ignore_net_call = true;
+            }
+        }
+
+        let og_client_id = og_client.unwrap_or_default();
+        let self_client_id = match self.client_id.as_deref() {
+            Some(id) => *id,
+            None => u64::MAX 
+        };
+        if self.is_client && self_client_id == og_client_id && !ignore_net_call {
+            let mut client = match self.grpc_client.clone() {
+                Some(cli) => cli,
+                None => {
+                    panic!("tried to send a client request from a server");
+                }
+            };
+            let req = rusty_net::SetattrReq { 
+                ino: ino.0, 
+                size: node.attr.size,
+                client_id: *self.client_id.as_deref().unwrap()
+            };
+            let request = tonic::Request::new(req);
+
+            //move it forcing ownership to all variables inside the async
+            self.rt_handle.spawn(async move {
+                match client.net_setattr(request).await {
+                    Ok(_) => {
+                        println!("success in sending client data to server");
+                    }
+                    Err(err) => {
+                        println!("error when sending client data");
+                        println!("{}", err);
+                    }
+                }
+            });
+        }
+
+        Ok(node.attr)
+    }
+
     pub fn core_mkdir(&self, parent: INodeNo, name: &OsStr, og_client: Option<u64>) -> Result<FileAttr, i32> {
         let mut node_map = self.f_node.lock().unwrap();
         let children = unwrap_parent_dir(&mut node_map, parent);
@@ -600,24 +664,11 @@ impl Filesystem for RustyCloud {
         _attime: Option<TimeOrNow>, _mtime: Option<TimeOrNow>, _ctime: Option<SystemTime>, _fh: Option<FileHandle>, 
         _crtime: Option<SystemTime>, _chgtime: Option<SystemTime>, _bkuptime: Option<SystemTime>, _flags: Option<BsdFileFlags>, reply: ReplyAttr) {
 
-        let mut hash_m = self.f_node.lock().unwrap();
-        let node = hash_m.get_mut(&ino).unwrap();
-        //size can be none
-        //NOTE: Check to see what is happening here
-        match size {
-            Some(re) => {
-                node.attr.size = re;
-                match &mut node.file_type {
-                    NodeKind::File { file_data } => {
-                        file_data.resize(re as usize, 0);                  
-                        reply.attr(&TIMEOUT, &node.attr)
-                    }
-                    NodeKind::Directory { .. } => reply.attr(&TIMEOUT, &node.attr),
-                    NodeKind::Symlink { .. } => reply.attr(&TIMEOUT, &node.attr)
-                }
-            }
-            None => reply.attr(&TIMEOUT, &node.attr)
-        }
+        let og_id = self.client_id.as_deref().copied();
+        
+        let core_setattr_result = self.core_setattr(ino, size, og_id).unwrap();
+
+        reply.attr(&TIMEOUT, &core_setattr_result)
     }
 
     fn create(&self, _req: &Request, parent: INodeNo, name: &OsStr, _mode: u32, _umask: u32, _flags: i32, reply: ReplyCreate) {
@@ -980,6 +1031,8 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         let connect_str = str_3 + &args[3];
 
         let mut client = RustyNetProtoClient::connect(connect_str).await?;
+
+        //let mut sync_with_snap = client.
 
         let mut stream = client.subscribe(
             rusty_net::SubscribeReq {

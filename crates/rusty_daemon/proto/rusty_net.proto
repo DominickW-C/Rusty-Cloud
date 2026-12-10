@@ -16,6 +16,72 @@ service RustyNetProto {
   rpc NetLink(LinkReq) returns (LinkRes);
   rpc NetSymlink(SymlinkReq) returns (SymlinkRes);
   rpc Subscribe(SubscribeReq) returns (stream FsEvent);
+  rpc SyncClient(SubscribeReq) returns (RustyCloudSnapshot);
+}
+
+enum FileType {
+  UNKNOWN = 0;
+  RegularFile = 1;
+  Directory = 2;
+  Symlink = 3;
+}
+
+message FileAttr {
+  uint64 ino = 1;
+  uint64 perm = 2;
+  uint64 size = 3;
+  uint64 blocks = 4;
+  uint64 uid = 5;
+  uint64 gid = 6;
+  FileType kind = 7;
+  uint64 nlink = 8;
+  //might need more?
+}
+
+message NkFile {
+  bytes fileData = 1;
+}
+
+message NkDir {
+  map<string, uint64> children = 1;
+}
+
+message NkSym {
+  string targetIno = 1;
+}
+
+message FileNode {
+  FileAttr attr = 1;
+  oneof file_type {
+    NkFile nodeKindFile = 2;
+    NkDir nodeKindDirectory = 3;
+    NkSym nodeKindSymlink = 4;
+  }
+  string path = 5;
+  bytes hash = 6; 
+}
+
+enum GrpType {
+  UNSPECIFIED = 0;
+  Same = 1;
+  New = 2;
+}
+
+message FileGrouped {
+  repeated bytes dataGroup = 1;
+  repeated GrpType groupType = 2;
+  repeated uint64 groupBreaks = 3;
+  bytes madeFrom = 4;
+}
+
+message RustyCloudSnapshot {
+  map<uint64, FileNode> fNode= 1;
+  uint64 nextInode = 2;
+  repeated uint64 freeInode = 3;
+  uint64 next_fh = 4;
+  map<string, FileGrouped> splits = 5;
+  uint64 atomicIno = 6;
+  
 }
 
 message SubscribeReq {
@@ -38,19 +104,9 @@ message FsEvent {
   }
 }
 
-message FileAttr {
-  uint64 ino = 1;
-  uint64 perm = 2;
-  uint64 size = 3;
-  uint64 blocks = 4;
-  uint64 uid = 5;
-  uint64 gid = 6;
-  //might need more?
-}
-
 message SetattrReq {
   uint64 ino = 1;
-  repeated uint64 size = 2;
+  uint64 size = 2;
   uint64 clientId = 3;
 }
 

@@ -35,7 +35,7 @@ pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
             panic!("this should never be called");
         }
         Some(fs_event::Action::SetattrEv(req)) => {
-            todo!("finish process_fs_event");
+            let _ = fs.core_setattr(fuser::INodeNo(req.ino), Some(req.size), None);
         },
         Some(fs_event::Action::CreateEv(req)) => {
             let _ = fs.core_create(fuser::INodeNo(req.ino), OsStr::new(&req.name), None);
@@ -75,7 +75,18 @@ fn convert_fuse_attr(fuse_file_attr: fuser::FileAttr) -> FileAttr {
         size: fuse_file_attr.size,
         blocks: fuse_file_attr.blocks,
         uid: fuse_file_attr.uid as u64,
-        gid:fuse_file_attr.gid as u64 
+        gid: fuse_file_attr.gid as u64,
+        nlink: fuse_file_attr.nlink as u64,
+        kind: match fuse_file_attr.kind {
+            fuser::FileType::RegularFile => FileType::RegularFile.into(),
+            fuser::FileType::Directory => FileType::Directory.into(),
+            fuser::FileType::Symlink => FileType::Symlink.into(),
+            _ => {
+                panic!("should not be possible")
+            },
+
+        } 
+
     }
 }
 
@@ -128,17 +139,26 @@ impl RustyNetProto for RustyNetProtoService {
 
     async fn net_setattr(&self, request: tonic::Request<SetattrReq>)
         -> Result<tonic::Response<SetattrRes>, tonic::Status> {
-            todo!("this")
-                /*
-                   println!("in server setattr");
-                   let inputs = request.get_ref();
+            println!("in server setattr");
+            let inputs = request.get_ref();
 
-                   let response = SetattrRes {
+            let fuse_file_attr = self.fs.core_setattr(fuser::INodeNo(inputs.ino), Some(inputs.size), None).unwrap();
 
-                   };
+            let proto_file_attr = convert_fuse_attr(fuse_file_attr);
 
-                   Ok(tonic::Response::new(response))
-                   */
+            let response = SetattrRes {
+                found: true,
+                attr: Some(proto_file_attr)
+            };
+
+            let _ = self.tx.send(FsEvent{ 
+                action: Some(fs_event::Action::SetattrEv(*inputs)),
+                origin_client_id: inputs.client_id,
+            });
+
+            Ok(tonic::Response::new(response))
+
+
     }
     async fn net_create(&self, request: tonic::Request<CreateReq>)
         -> Result<tonic::Response<CreateRes>, tonic::Status> {
