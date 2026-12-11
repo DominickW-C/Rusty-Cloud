@@ -577,11 +577,65 @@ impl RustyCloud {
         return_val
     }
 
-    /*
-       pub fn core_link() -> {
+    pub fn core_link(&self, ino: INodeNo, newparent: INodeNo, newname: &OsStr, og_client: Option<u64>) -> Result<FileAttr, Errno> {
+        #[allow(clippy::needless_late_init)]
+        let ret_attr: Result<FileAttr, Errno>;
 
-       }
-       */
+        let mut node_map = self.f_node.lock().unwrap();
+        // ino is the file we are trying to link to a new parent
+        // needs to be mutable to increment the links
+        let file_node = node_map.get_mut(&ino).unwrap();
+        file_node.attr.nlink += 1;
+        let attr_copy = file_node.attr;
+        if matches!(file_node.file_type, NodeKind::File { .. }) {
+            //good to create the link
+            let name_str = newname.to_str().unwrap();
+            let ret_str = String::from(name_str);
+            let children = unwrap_parent_dir(&mut node_map, newparent);
+            //now the file exists in the new parent
+            children.insert(ret_str, ino.0);
+            ret_attr = Ok(attr_copy);
+
+        } else {
+            println!("hard link error, not a file");
+            ret_attr = Err(Errno::ENOENT);
+        }
+
+        let og_client_id = og_client.unwrap_or_default();
+        let self_client_id = match self.client_id.as_deref() {
+            Some(id) => *id,
+            None => u64::MAX 
+        };
+        if self.is_client && self_client_id == og_client_id {
+            let mut client = match self.grpc_client.clone() {
+                Some(cli) => cli,
+                None => {
+                    panic!("tried to send a client request from a server");
+                }
+            };
+            let req = rusty_net::LinkReq { 
+                ino: ino.0, 
+                name: String::from(newname.to_str().unwrap()),
+                new_ino: newparent.0,
+                client_id: *self.client_id.as_deref().unwrap()
+            };
+            let request = tonic::Request::new(req);
+
+            //move it forcing ownership to all variables inside the async
+            self.rt_handle.spawn(async move {
+                match client.net_link(request).await {
+                    Ok(_) => {
+                        println!("success in sending client data to server");
+                    }
+                    Err(err) => {
+                        println!("error when sending client data");
+                        println!("{}", err);
+                    }
+                }
+            });
+        }
+        ret_attr
+    }
 
     pub fn core_unlink(&self, parent: INodeNo, name: &OsStr, og_client: Option<u64>) {
         println!("unlinking a file");
@@ -1078,25 +1132,17 @@ impl Filesystem for RustyCloud {
     }
 
     fn link(&self, _req: &Request, ino: INodeNo, newparent: INodeNo, newname: &OsStr, reply: ReplyEntry)  {
-        let mut node_map = self.f_node.lock().unwrap();
-        // ino is the file we are trying to link to a new parent
-        // needs to be mutable to increment the links
-        let file_node = node_map.get_mut(&ino).unwrap();
-        file_node.attr.nlink += 1;
-        let attr_copy = file_node.attr;
-        if matches!(file_node.file_type, NodeKind::File { .. }) {
-            //good to create the link
-            let name_str = newname.to_str().unwrap();
-            let ret_str = String::from(name_str);
-            let children = unwrap_parent_dir(&mut node_map, newparent);
-            //now the file exists in the new parent
-            children.insert(ret_str, ino.0);
-            reply.entry(&TIMEOUT, &attr_copy, Generation(0));
+        let og_id = self.client_id.as_deref().copied();
 
-        } else {
-            println!("hard link error, not a file");
-            reply.error(Errno::ENOENT);
-        }
+        let link_attr = self.core_link(ino, newparent, newname, og_id);
+        match link_attr {
+            Ok(attr) => {
+                reply.entry(&TIMEOUT, &attr, Generation(0));
+            },
+            Err(_) => {
+                reply.error(Errno::ENOENT);
+            }
+        };
     }
 
     fn symlink (&self, _req: &Request, parent: INodeNo, link_name: &OsStr, target: &Path, reply: ReplyEntry) {

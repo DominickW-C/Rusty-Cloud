@@ -60,7 +60,7 @@ pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
             let _ = fs.core_write(fuser::INodeNo(req.ino), &req.data, None);
         },
         Some(fs_event::Action::LinkEv(req)) => {
-            todo!("finish process_fs_event");
+            let _ = fs.core_link(fuser::INodeNo(req.ino), fuser::INodeNo(req.new_ino), OsStr::new(&req.name), None).unwrap();
         },
         Some(fs_event::Action::SymlinkEv(req)) => {
             let _ = fs.core_symlink(fuser::INodeNo(req.ino), OsStr::new(&req.name), Path::new(&req.target), None);
@@ -426,18 +426,24 @@ impl RustyNetProto for RustyNetProtoService {
 
     async fn net_link(&self, request: tonic::Request<LinkReq>)
         -> Result<tonic::Response<LinkRes>, tonic::Status> {
-            todo!("this")
-                /*
-                   println!("in server link");
-                   let inputs = request.get_ref();
+            println!("in server unlink");
+            let inputs = request.get_ref();
 
-                   let response = LinkRes {
+            let link_attr = self.fs.core_link(fuser::INodeNo(inputs.ino), fuser::INodeNo(inputs.new_ino), OsStr::new(&inputs.name), None).unwrap();
 
-                   };
+            let proto_file_attr = convert_fuse_attr(link_attr); 
 
-                   Ok(tonic::Response::new(response))
-                   */
+            let response = LinkRes {
+                found: true,
+                attr: Some(proto_file_attr) 
+            };
 
+            let _ = self.tx.send(FsEvent{ 
+                action: Some(fs_event::Action::LinkEv(inputs.clone())),
+                origin_client_id: inputs.client_id,
+            });
+
+            Ok(tonic::Response::new(response))
     }
     async fn net_symlink(&self, request: tonic::Request<SymlinkReq>)
         -> Result<tonic::Response<SymlinkRes>, tonic::Status> {
