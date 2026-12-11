@@ -1204,6 +1204,8 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
         }
         Ok(())
     } else if args[1] == "host" {
+        //change to 0.0.0.0 if hosting for a server 
+        //keep if only using local
         println!("starting as a host...");
         let addr = "127.0.0.1:9987".parse()?;
 
