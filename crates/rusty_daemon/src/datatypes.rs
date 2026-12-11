@@ -16,7 +16,7 @@ pub mod rusty_net {
     tonic::include_proto!("rusty_net");
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum NodeKind {
     //file data
     File { file_data: Vec<u8> },
@@ -26,7 +26,7 @@ pub enum NodeKind {
     Symlink { target_ino: String }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FileNode {
     pub attr: FileAttr,
     pub file_type: NodeKind,
@@ -41,7 +41,6 @@ pub struct RustyCloud {
     pub free_inode: Arc<Mutex<Vec<u64>>>,
     //TODO: make a free_fh
     pub next_fh: Arc<AtomicU64>,
-
     pub splits: Arc<Mutex<HashMap<sha2::digest::Output<Sha256>, FileGrouped>>>,
     pub atomic_ino: Arc<Mutex<INodeNo>>,
     pub is_client: bool,
@@ -53,7 +52,7 @@ pub struct RustyCloud {
 
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum GroupType {
     Same,
     New,
@@ -76,7 +75,7 @@ impl fmt::Display for GroupType {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FileGrouped {
     pub data_group: Vec<Vec<u8>>,
     //will be a vector where the index matches the group in data

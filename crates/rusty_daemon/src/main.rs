@@ -29,6 +29,7 @@ use fuser::{
 
 use sha2::{Sha256, Digest};
 
+use std::process::Output;
 use std::collections::HashMap;
 use core::time;
 use std::time::UNIX_EPOCH;
@@ -127,6 +128,121 @@ impl RustyCloud {
             free_inode, 
             splits, 
             atomic_ino, 
+            is_client,
+            rt_handle,
+            grpc_client,
+            next_client_id,
+            client_id
+        }
+    }
+
+    pub fn new_from_snap(is_client: bool, rt_handle: runtime::Handle, grpc_client: Option<RustyNetProtoClient<Channel>>, client_id: Option<Arc<u64>>, snapshot: RustyCloudSnapshot) -> Self {
+        let mut f_node_map: HashMap<INodeNo, FileNode> = HashMap::new();
+
+        let snap_node_map = snapshot.f_node;
+        for (key, value) in snap_node_map {
+
+            let fuse_file_attr = convert_proto_attr(value.attr.unwrap());
+
+            let fuse_file_type = match value.file_type {
+                    Some(file_node::FileType::NodeKindFile(nk_file)) => NodeKind::File {
+                        file_data: nk_file.file_data
+                    },
+                    Some(file_node::FileType::NodeKindDirectory(nk_dir)) => NodeKind::Directory {
+                        children: nk_dir.children
+                    },
+                    Some(file_node::FileType::NodeKindSymlink(nk_sym)) => NodeKind::Symlink {
+                        target_ino: nk_sym.target_ino
+                    },
+                    None => panic!("not possible")
+            };
+
+            let hash = if value.hash.is_empty() {
+                None
+            } else {
+                //creating a hash requires a array not a vec
+                //into is a trait that can be implemented, and it is able to automatically infer
+                //that it needs a sha256 through type inference at complimation 
+                let arr: [u8; 32] = value.hash.try_into().expect("hash was invalid");
+                Some(arr.into())
+            };
+
+            let fuse_file_node = FileNode {
+                attr: fuse_file_attr,
+                file_type: fuse_file_type,
+                path: value.path,
+                hash
+            };
+            f_node_map.insert(INodeNo(key), fuse_file_node); 
+        }
+
+        let mut splits_map: HashMap<sha2::digest::Output<Sha256>, FileGrouped> = HashMap::new();
+
+        for (key, value) in snapshot.splits {
+            let mut arr_hash: [u8; 32] = [0; 32]; 
+
+            let bytes = key.split(',');
+            let mut index = 0;
+            for byte in bytes {
+                if index == 32 { break }
+                arr_hash[index] = byte.parse::<u8>().unwrap();    
+                index += 1;
+            }
+            let hash = arr_hash.into();
+            
+            let mut group_breaks: Vec<usize> = Vec::new();
+            for val in value.group_breaks {
+                group_breaks.push(val as usize); 
+            }
+
+            let made_from_arr: [u8; 32] = value.made_from.try_into().expect("hash was invalid");
+            let made_from = made_from_arr.into();
+
+            let data_group = value.data_group;
+
+            let mut group_type: Vec<GroupType> = Vec::new();
+            for grp_type in value.group_type {
+                //enums in proto are transferred as i32, changes it back
+                let int_to_enum = rusty_net::GrpType::try_from(grp_type).expect("invalid group type");
+
+                let typ = match int_to_enum {
+                    rusty_net::GrpType::Same => GroupType::Same,
+                    rusty_net::GrpType::New => GroupType::New,
+                    rusty_net::GrpType::Unspecified => GroupType::Deleted
+                };
+                group_type.push(typ);
+            }
+
+            let proto_file_grouped = FileGrouped {
+                data_group,
+                group_type,
+                group_breaks,
+                made_from
+            };
+
+            splits_map.insert(hash, proto_file_grouped);
+        }
+
+
+        let next_client_id = if !is_client {
+            Some(Arc::new(AtomicU64::new(1)))
+        } else {
+            None
+        };
+
+        let f_node = Arc::new(Mutex::new(f_node_map));
+        let splits = Arc::new(Mutex::new(splits_map));
+        let next_fh = Arc::new(AtomicU64::new(snapshot.next_fh));
+        let next_inode = Arc::new(Mutex::new(snapshot.next_inode));
+        let free_inode = Arc::new(Mutex::new(snapshot.free_inode));
+        let atomic_ino = Arc::new(Mutex::new(INodeNo(snapshot.atomic_ino)));
+        Self {
+            f_node,
+            next_fh,
+            next_inode,
+            free_inode,
+            splits,
+            atomic_ino,
             is_client,
             rt_handle,
             grpc_client,
@@ -590,6 +706,186 @@ impl RustyCloud {
 
         Ok(sym_attr)
     }
+
+    pub fn core_write(&self, ino: INodeNo, data: &[u8], og_client: Option<u64>) -> Result<u32, Errno> {
+        let amount_written: Result<u32, Errno>;
+
+        //make sure that we are writing to a file not a dir
+        let mut node_map = self.f_node.lock().unwrap();
+        let mut splits = self.splits.lock().unwrap();
+
+        let atomic_ino = self.atomic_ino.lock().unwrap();
+        let mut atomic_path = String::new();
+        let mut atomic_hash: Option<sha2::digest::Output<Sha256>> = None; 
+
+        //writes when we are dealing with a text editor that does atomic file saves (vim)
+        match node_map.get_mut(&atomic_ino) {
+            Some(node) => {
+                println!("path of the found inode was ");
+                println!("{:?}", node.path);
+                //this is okayt because it is about to be deleted
+                node.path.pop().unwrap();
+                atomic_path = node.path.clone();
+                atomic_hash = node.hash;
+            }
+            None => {
+                println!("did not find an atomic inode");
+            }
+        }
+
+        match node_map.get_mut(&ino) {
+            Some(node) => {
+                match &mut node.file_type {
+                    NodeKind::File { file_data } => {
+                        let mut old_hash = node.hash.unwrap();
+                        println!("looking for hash {:?}", old_hash);
+                        //generates the new hash
+                        let file_hash = Sha256::digest(data); 
+
+                        //nothing happened, return 
+                        if file_hash == old_hash {
+                            return Ok(data.len() as u32);
+                        }
+                        //while this might seem unsafe, will only ever be equal if it found a node
+                        if node.path == atomic_path {
+                            println!("atomic file was saved");
+                            old_hash = atomic_hash.unwrap();
+                        }
+                        match splits.get_mut(&old_hash) {
+                            Some(old_file_group) => {
+
+                                //create a new group struct 
+                                let mut new_file_group: FileGrouped = split_by_changes(old_file_group, data.to_vec(), file_hash);
+                                //println!("new file group data was {:?}", new_file_group.data_group);
+
+
+                                let new_file_data: Vec<u8> = merge_file(old_file_group, &new_file_group);
+                                //println!("new file data after merge was {:?}", new_file_data);
+
+                                for ii in 0..old_file_group.group_type.len() {
+                                    for yy in 0..new_file_group.group_type.len() {
+                                        if old_file_group.data_group[ii] == new_file_group.data_group[yy] {
+                                            new_file_group.group_type[yy] = GroupType::Same;
+                                        } 
+                                    }
+                                }
+                                //remove the old hash from the list
+                                splits.remove(&old_hash);
+
+                                /*
+                                   for ty in 0..new_file_group.group_type.len() {
+                                   new_file_group.group_type[ty] = GroupType::Same;
+
+                                   }
+                                   */
+                                println!("inserting hash into splits {:?}", file_hash);
+                                splits.insert(file_hash, new_file_group);
+                                node.hash = Some(file_hash);
+
+                                for ch in new_file_data.iter() {
+                                    file_data.push(*ch);
+                                }
+
+                                //gaslight text editors that they  wrote as much as expected
+                                amount_written = Ok(data.len() as u32);
+                            },
+                            None => {
+                                println!("was looking for hash {:?}", old_hash);
+                                //TODO: we are looking for a different split causing an error, find
+                                //the correct split to look for
+                                println!("assuming first file write");
+                                //this was the first file write so it will be one block of same
+                                let base_data = vec![data.to_vec()];
+                                let group_types = vec![GroupType::Same];
+                                let base_group = FileGrouped {
+                                    data_group: base_data,
+                                    group_type: group_types,
+                                    group_breaks: Vec::new(),
+                                    made_from: file_hash
+                                };
+
+                                splits.insert(file_hash, base_group);
+                                println!("instered {:?} into splits", file_hash);
+                                for ch in data.iter() {
+                                    file_data.push(*ch);
+                                }
+
+                                //updated the file so we must update the current hah of it also
+                                node.hash = Some(file_hash);
+
+                                amount_written = Ok(data.len() as u32);
+                            }
+                        }
+
+                        //if I write to a file, take the old hash and look for it in the splits
+                        //hashmap, if it is not found, for now assume that it is a new file and its
+                        //the first write, if it was found, split the new data, and compare that
+                        //split to the split saved for the old file. after delete the split for the
+                        //old file, and insert the split for the new one
+
+                        /*
+                           if merge_needed(node.hash.unwrap(), file_hash) {
+                           node.hash = Some(file_hash);
+                           println!("new file hash is now {:?}", file_hash);
+
+                           }
+                           */
+
+                    }
+                    NodeKind::Directory { .. } => {
+                        println!("WRITE: can't write to a dir");
+                        amount_written = Err(Errno::ENOENT)
+                    }
+                    NodeKind::Symlink { .. } => {
+                        println!("WRITE: can't write to symlink");
+                        amount_written = Err(Errno::ENOENT)
+                    }
+                } 
+            }
+            None => {
+                println!("write error, could not find file in system");
+                amount_written = Err(Errno::ENOENT);
+            }
+        };
+        if amount_written.is_ok() {
+            let og_client_id = og_client.unwrap_or_default(); 
+            let self_client_id = match self.client_id.as_deref() {
+                Some(id) => *id,
+                None => u64::MAX 
+            };
+            if self.is_client && self_client_id == og_client_id {
+                let mut client = match self.grpc_client.clone() {
+                    Some(cli) => cli,
+                    None => {
+                        panic!("tried to send a client request from a server");
+                    }
+                };
+                let req = rusty_net::WriteReq { 
+                    ino: ino.0, 
+                    data: data.to_vec(),
+                    client_id: *self.client_id.as_deref().unwrap()
+                };
+                let request = tonic::Request::new(req);
+
+                //move it forcing ownership to all variables inside the async
+                self.rt_handle.spawn(async move {
+                    match client.net_write(request).await {
+                        Ok(_) => {
+                            println!("success in sending client data to server");
+                        }
+                        Err(err) => {
+                            println!("error when sending client data");
+                            println!("{}", err);
+                        }
+                    }
+                });
+            }
+
+
+        };
+
+        amount_written
+    } 
 }
 
 impl fmt::Display for RustyCloud {
@@ -665,7 +961,7 @@ impl Filesystem for RustyCloud {
         _crtime: Option<SystemTime>, _chgtime: Option<SystemTime>, _bkuptime: Option<SystemTime>, _flags: Option<BsdFileFlags>, reply: ReplyAttr) {
 
         let og_id = self.client_id.as_deref().copied();
-        
+
         let core_setattr_result = self.core_setattr(ino, size, og_id).unwrap();
 
         reply.attr(&TIMEOUT, &core_setattr_result)
@@ -774,148 +1070,11 @@ impl Filesystem for RustyCloud {
 
     fn write(&self, _req: &Request, ino: INodeNo, _fh:FileHandle, _offset: u64, data: &[u8], 
         _write_flags: WriteFlags, _flags: OpenFlags, _lock_owner: Option<LockOwner>, reply: ReplyWrite) {
+        let og_id = self.client_id.as_deref().copied();
 
-        println!("write flags are {:?}", _write_flags);
-        //make sure that we are writing to a file not a dir
-        let mut node_map = self.f_node.lock().unwrap();
-        let mut splits = self.splits.lock().unwrap();
+        let write_len = self.core_write(ino, data, og_id).unwrap();
 
-        let atomic_ino = self.atomic_ino.lock().unwrap();
-        let mut atomic_path = String::new();
-        let mut atomic_hash: Option<sha2::digest::Output<Sha256>> = None; 
-
-        //writes when we are dealing with a text editor that does atomic file saves (vim)
-        match node_map.get_mut(&atomic_ino) {
-            Some(node) => {
-                println!("path of the found inode was ");
-                println!("{:?}", node.path);
-                //this is okayt because it is about to be deleted
-                node.path.pop().unwrap();
-                atomic_path = node.path.clone();
-                atomic_hash = node.hash;
-            }
-            None => {
-                println!("did not find an atomic inode");
-            }
-        }
-
-        match node_map.get_mut(&ino) {
-            Some(node) => {
-                match &mut node.file_type {
-                    NodeKind::File { file_data } => {
-                        let mut old_hash = node.hash.unwrap();
-                        println!("looking for hash {:?}", old_hash);
-                        //generates the new hash
-                        let file_hash = Sha256::digest(data); 
-
-                        //nothing happened, return 
-                        if file_hash == old_hash {
-                            reply.written(data.len() as u32);
-                            return;
-                        }
-                        //while this might seem unsafe, will only ever be equal if it found a node
-                        if node.path == atomic_path {
-                            println!("atomic file was saved");
-                            old_hash = atomic_hash.unwrap();
-                        }
-                        match splits.get_mut(&old_hash) {
-                            Some(old_file_group) => {
-
-                                //create a new group struct 
-                                let mut new_file_group: FileGrouped = split_by_changes(old_file_group, data.to_vec(), file_hash);
-                                //println!("new file group data was {:?}", new_file_group.data_group);
-
-
-                                let new_file_data: Vec<u8> = merge_file(old_file_group, &new_file_group);
-                                //println!("new file data after merge was {:?}", new_file_data);
-
-                                for ii in 0..old_file_group.group_type.len() {
-                                    for yy in 0..new_file_group.group_type.len() {
-                                        if old_file_group.data_group[ii] == new_file_group.data_group[yy] {
-                                            new_file_group.group_type[yy] = GroupType::Same;
-                                        } 
-                                    }
-                                }
-                                //remove the old hash from the list
-                                splits.remove(&old_hash);
-
-                                /*
-                                   for ty in 0..new_file_group.group_type.len() {
-                                   new_file_group.group_type[ty] = GroupType::Same;
-
-                                   }
-                                   */
-                                println!("inserting hash into splits {:?}", file_hash);
-                                splits.insert(file_hash, new_file_group);
-                                node.hash = Some(file_hash);
-
-                                for ch in new_file_data.iter() {
-                                    file_data.push(*ch);
-                                }
-
-                                //gaslightsn text editors that they  wrote as much as expected
-                                reply.written(data.len() as u32);
-                                //reply.written(new_file_data.len() as u32);
-                            },
-                            None => {
-                                println!("was looking for hash {:?}", old_hash);
-                                //TODO: we are looking for a different split causing an error, find
-                                //the correct split to look for
-                                println!("assuming first file write");
-                                //this was the first file write so it will be one block of same
-                                let base_data = vec![data.to_vec()];
-                                let group_types = vec![GroupType::Same];
-                                let base_group = FileGrouped {
-                                    data_group: base_data,
-                                    group_type: group_types,
-                                    group_breaks: Vec::new(),
-                                    made_from: file_hash
-                                };
-
-                                splits.insert(file_hash, base_group);
-                                println!("instered {:?} into splits", file_hash);
-                                for ch in data.iter() {
-                                    file_data.push(*ch);
-                                }
-
-                                //updated the file so we must update the current hah of it also
-                                node.hash = Some(file_hash);
-
-                                reply.written(data.len() as u32);
-
-                            }
-                        }
-
-                        //if I write to a file, take the old hash and look for it in the splits
-                        //hashmap, if it is not found, for now assume that it is a new file and its
-                        //the first write, if it was found, split the new data, and compare that
-                        //split to the split saved for the old file. after delete the split for the
-                        //old file, and insert the split for the new one
-
-                        /*
-                           if merge_needed(node.hash.unwrap(), file_hash) {
-                           node.hash = Some(file_hash);
-                           println!("new file hash is now {:?}", file_hash);
-
-                           }
-                           */
-
-                    }
-                    NodeKind::Directory { .. } => {
-                        println!("WRITE: can't write to a dir");
-                        reply.error(Errno::ENOENT);
-                    }
-                    NodeKind::Symlink { .. } => {
-                        println!("WRITE: can't write to symlink");
-                        reply.error(Errno::ENOENT)
-                    }
-                } 
-            }
-            None => {
-                println!("write error, could not find file in system");
-                reply.error(Errno::ENOENT);
-            }
-        };
+        reply.written(write_len);
     }
 
     fn link(&self, _req: &Request, ino: INodeNo, newparent: INodeNo, newname: &OsStr, reply: ReplyEntry)  {
@@ -1048,6 +1207,12 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
             _ => 0  
         };
 
+        let snapshot = client.sync_client(
+            rusty_net::SubscribeReq {
+                client_id: 0
+            }
+        ).await?.into_inner();
+
         //this is a terrible way to deal with this but it works
         if id_from_server == 0 {
             panic!("problem getting a id from the server");
@@ -1055,7 +1220,7 @@ async fn main () -> Result<(), Box<dyn std::error::Error>> {
 
         //rusty cloud uses arc types and derives clone so doing this instea clones the pointers and
         //not the actual data
-        let rusty_cloud_fs = RustyCloud::new(true, runtime::Handle::current(), Some(client.clone()), Some(Arc::new(id_from_server)));
+        let rusty_cloud_fs = RustyCloud::new_from_snap(true, runtime::Handle::current(), Some(client.clone()), Some(Arc::new(id_from_server)), snapshot);
         let rusty_fs_clone = rusty_cloud_fs.clone();
 
         tokio::spawn(async move {

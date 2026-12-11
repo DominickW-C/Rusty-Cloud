@@ -5,8 +5,12 @@ pub use tokio::sync::broadcast;
 use std::ffi::OsStr;
 use std::pin::Pin;
 use std::path::Path;
+use std::collections::HashMap;
 
 use crate::datatypes::rusty_net::*;
+use crate::datatypes::NodeKind;
+use crate::datatypes::GroupType;
+use std::time::UNIX_EPOCH;
 
 pub use crate::datatypes::rusty_net::rusty_net_proto_client::RustyNetProtoClient;
 pub use crate::datatypes::rusty_net::rusty_net_proto_server::{ 
@@ -53,7 +57,7 @@ pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
             let _ = fs.core_rename(fuser::INodeNo(req.ino), OsStr::new(&req.name), fuser::INodeNo(req.new_ino), OsStr::new(&req.new_name), None);
         },
         Some(fs_event::Action::WriteEv(req)) => {
-            todo!("finish process_fs_event");
+            let _ = fs.core_write(fuser::INodeNo(req.ino), &req.data, None);
         },
         Some(fs_event::Action::LinkEv(req)) => {
             todo!("finish process_fs_event");
@@ -66,6 +70,31 @@ pub fn process_fs_event (fs: &RustyCloud, event: FsEvent) {
         }
     }
 
+}
+
+pub fn convert_proto_attr(proto_file_attr: FileAttr) -> fuser::FileAttr {
+    fuser::FileAttr {
+        ino: fuser::INodeNo(proto_file_attr.ino),
+        perm: proto_file_attr.perm as u16,
+        size: proto_file_attr.size,
+        blocks: proto_file_attr.blocks,
+        uid: proto_file_attr.uid as u32,
+        gid: proto_file_attr.gid as u32,
+        nlink: proto_file_attr.nlink as u32,
+        atime: UNIX_EPOCH,
+        mtime: UNIX_EPOCH,
+        ctime: UNIX_EPOCH,
+        crtime: UNIX_EPOCH,
+        blksize: 4096,
+        flags: 0,
+        rdev: 0,
+        kind: match proto_file_attr.kind() {
+            FileType::RegularFile => fuser::FileType::RegularFile,
+            FileType::Directory => fuser::FileType::Directory,
+            FileType::Symlink => fuser::FileType::Symlink,
+            FileType::Unknown => panic!("should not happen"),
+        }
+    }
 }
 
 fn convert_fuse_attr(fuse_file_attr: fuser::FileAttr) -> FileAttr {
@@ -99,6 +128,116 @@ pub struct RustyNetProtoService {
 #[tonic::async_trait]
 impl RustyNetProto for RustyNetProtoService {
 
+    async fn sync_client(&self, _request: tonic::Request<SubscribeReq>) -> Result<tonic::Response<RustyCloudSnapshot>, tonic::Status> {
+        println!("in server sync_client");
+
+        //1. copy the data from the servers fs into variables
+
+        let mut snap_node_map: HashMap<u64, FileNode> = HashMap::new();
+
+        let f_node = self.fs.f_node.lock().unwrap().clone();
+        for (key, value) in f_node {
+
+            let proto_file_attr = convert_fuse_attr(value.attr);
+
+            let proto_file_type = match value.file_type {
+                NodeKind::File { file_data } => {
+                    Some(file_node::FileType::NodeKindFile(NkFile {
+                        file_data
+                    }))
+                },
+                NodeKind::Directory { children } => {
+                    Some(file_node::FileType::NodeKindDirectory(NkDir {
+                        children
+                    }))
+                },
+                NodeKind::Symlink { target_ino } => {
+                    Some(file_node::FileType::NodeKindSymlink(NkSym {
+                        target_ino
+                    }))
+                }
+            };
+
+            let hash = match value.hash {
+                Some(ha) => ha.to_vec(),
+                None => Vec::new()
+            }; 
+
+            let proto_file_node = FileNode {
+               attr: Some(proto_file_attr),
+               file_type: proto_file_type,
+               path: value.path,
+               hash
+            };
+            snap_node_map.insert(key.0, proto_file_node); 
+        }
+
+        let splits = self.fs.splits.lock().unwrap().clone();
+        let mut snap_split_map: HashMap<String, FileGrouped> = HashMap::new();
+
+        for (key, value) in splits {
+            let mut str_hash = String::new(); 
+
+            for byte in key.iter() {
+                str_hash.push_str(&byte.to_string());    
+                str_hash.push(',');    
+            }
+
+
+            let mut group_breaks: Vec<u64> = Vec::new();
+            for val in value.group_breaks {
+                group_breaks.push(val as u64); 
+            }
+            let made_from = value.made_from.to_vec();
+
+            let data_group = value.data_group;
+
+            let mut group_type = Vec::new();
+
+            //super confusing, but what is happening is it matched the filesystem grouptype, and
+            //transforms it to a proto grouptype. since we are in the net file i don't need
+            //rusty_net:: for the proto version, and since it is a match on the files it doesnt need
+            //the datatypes::
+            for grp_type in value.group_type {
+                let typ = match grp_type {
+                    GroupType::Same => GroupType::Same as i32,
+                    GroupType::New => GroupType::New as i32,
+                    GroupType::Deleted => GroupType::Deleted as i32 
+                };
+                group_type.push(typ);
+            }
+
+            let proto_file_grouped = FileGrouped {
+                data_group,
+                group_type,
+                group_breaks,
+                made_from
+            };
+
+            snap_split_map.insert(str_hash, proto_file_grouped);
+        }
+
+        //for loop iterate over hashmap save in new hasmap return that one
+        let next_inode = *self.fs.next_inode.lock().unwrap();
+        let free_inode = self.fs.free_inode.lock().unwrap().clone();
+        let next_fh = self.fs.next_fh.load(Ordering::Relaxed);
+        let atomic_ino = self.fs.atomic_ino.lock().unwrap().0;
+
+
+        //construct the result with those variables and send it over
+        let response = RustyCloudSnapshot {
+            f_node: snap_node_map,
+            next_inode,
+            free_inode,
+            next_fh,
+            splits: snap_split_map,
+            atomic_ino
+        };
+
+
+        Ok(tonic::Response::new(response))
+    }
+
     /*
      * The function is called when the client makes a subscribe request. the client is already
      * connected to the server and can send messages back and forth, although this opens up a
@@ -112,29 +251,29 @@ impl RustyNetProto for RustyNetProtoService {
     type SubscribeStream = Pin<Box<dyn Stream<Item = Result<FsEvent, tonic::Status>> + Send>>;
     async fn subscribe(&self, _request: tonic::Request<SubscribeReq>)
         -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
-            
-        let assigned_id = self.fs.next_client_id.as_ref().unwrap().fetch_add(1, Ordering::Relaxed);
 
-        //send over an id before we start subscibe to the server
-        let id_stream: tokio_stream::Once<Result<FsEvent, Status>> = tokio_stream::once(Ok(FsEvent {
-            action: Some(fs_event::Action::AssignedClientId(assigned_id)),
-            origin_client_id: 0
-        }));
+            let assigned_id = self.fs.next_client_id.as_ref().unwrap().fetch_add(1, Ordering::Relaxed);
 
-        let rx = self.tx.subscribe();
+            //send over an id before we start subscibe to the server
+            let id_stream: tokio_stream::Once<Result<FsEvent, Status>> = tokio_stream::once(Ok(FsEvent {
+                action: Some(fs_event::Action::AssignedClientId(assigned_id)),
+                origin_client_id: 0
+            }));
 
-        let stream = BroadcastStream::new(rx).filter_map(|result| match result {
-            Ok(event) => Some(Ok(event)),
-            Err(_) => {
-                println!("error when subscribing");
-                None
-            }
-        });
+            let rx = self.tx.subscribe();
 
-        //makes sure that the first thing that a client gets is its id
-        let combined_stream = id_stream.chain(stream); 
+            let stream = BroadcastStream::new(rx).filter_map(|result| match result {
+                Ok(event) => Some(Ok(event)),
+                Err(_) => {
+                    println!("error when subscribing");
+                    None
+                }
+            });
 
-        Ok(tonic::Response::new(Box::pin(combined_stream)))
+            //makes sure that the first thing that a client gets is its id
+            let combined_stream = id_stream.chain(stream); 
+
+            Ok(tonic::Response::new(Box::pin(combined_stream)))
     }
 
     async fn net_setattr(&self, request: tonic::Request<SetattrReq>)
@@ -157,8 +296,6 @@ impl RustyNetProto for RustyNetProtoService {
             });
 
             Ok(tonic::Response::new(response))
-
-
     }
     async fn net_create(&self, request: tonic::Request<CreateReq>)
         -> Result<tonic::Response<CreateRes>, tonic::Status> {
@@ -265,18 +402,26 @@ impl RustyNetProto for RustyNetProtoService {
 
     async fn net_write(&self, request: tonic::Request<WriteReq>)
         -> Result<tonic::Response<WriteRes>, tonic::Status> {
-            todo!("this")
-                /*
-                   println!("in server write");
-                   let inputs = request.get_ref();
+            println!("in server write");
+            let inputs = request.get_ref();
 
-                   let response = WriteRes {
+            let len = self.fs.core_write(fuser::INodeNo(inputs.ino), &inputs.data, None);
+            let  res_len: u64 = match len {
+                Ok(size) => size as u64,
+                Err(_) => 0_u64
+            };
 
-                   };
+            let response = WriteRes {
+                len: res_len,
+                found: true,
+            };
 
-                   Ok(tonic::Response::new(response))
-                   */
+            let _ = self.tx.send(FsEvent{ 
+                action: Some(fs_event::Action::WriteEv(inputs.clone())),
+                origin_client_id: inputs.client_id,
+            });
 
+            Ok(tonic::Response::new(response))
     }
 
     async fn net_link(&self, request: tonic::Request<LinkReq>)
